@@ -6,3 +6,10 @@
 - Mounted `<Titlebar />` in `app/layout.tsx` without modifying `app/page.tsx`.
 - Added `docs.md` in `app/`, `components/`, and `src-tauri/`, and created `history.txt`.
 - Verification: `bunx eslint components/titlebar.tsx app/layout.tsx` passed (0 errors; 1 pre-existing unused `Geist` warning in `app/layout.tsx`), `bun run typecheck` passed, `cargo check --manifest-path src-tauri/Cargo.toml` passed. `bun run lint` failed only on pre-existing `react-hooks/set-state-in-effect` errors in `components/ui/carousel.tsx` and `hooks/use-mobile.ts`, and `bun run build` failed in the sandbox because `next/font/google` could not reach `fonts.googleapis.com` (`Geist_Mono`, `Manrope`).
+
+[2026-12-11] OverlayScrollbars + Lenis Smooth Scroll
+- Installed `overlayscrollbars` (`2.17.1`), `overlayscrollbars-react` (`0.5.8`), and `lenis` (`1.3.30`) via `bun add`.
+- Added `.os-scrollbar.os-theme-primary` theme in `app/globals.css` with transparent track background (`--os-track-bg: transparent`), detached floating pill handle (`--os-padding-perpendicular: 4px`, `--os-padding-axis: 6px`, `--os-handle-border-radius: 9999px`), and shadcn UI primary blue (`--os-handle-bg: var(--primary)`).
+- Created `components/smooth-scroll-area.tsx` integrating `OverlayScrollbarsComponent` (`ClickScrollPlugin`, `os-theme-primary`, `autoHide: "never"`) with `Lenis` (`lerp: 0.08`, `smoothWheel: true`, `autoRaf: true`, `allowNestedScroll: "smooth"`, `anchors: true`) and resetting Lenis on `.os-scrollbar` `pointerdown` to avoid fighting thumb drags/clicks.
+- Wrapped `{children}` in `<SmoothScrollArea className="flex-1">` inside `app/layout.tsx` without modifying `app/page.tsx`.
+- Updated `components/docs.md`, `app/docs.md`, and `history.txt`.
