@@ -506,6 +506,107 @@ impl TelegramManager {
         target_peer_id: Option<i64>,
         target_peer_title: Option<String>,
     ) -> Result<TransferRecord, String> {
+        let (client, peer_ref, source, staging_dir, max_chunk_bytes, mut transfer, cancel) =
+            self.prepare_upload(source_path, target_peer_id, target_peer_title, None)
+                .await?;
+        let initial_record = transfer.clone();
+
+        let mgr = Arc::clone(self);
+        tokio::spawn(async move {
+            let outcome = mgr
+                .execute_upload(
+                    client,
+                    peer_ref,
+                    &mut transfer,
+                    source,
+                    staging_dir.clone(),
+                    max_chunk_bytes,
+                    Arc::clone(&cancel),
+                )
+                .await;
+            mgr.finalize_upload(&mut transfer, &staging_dir, &cancel, outcome)
+                .await;
+        });
+
+        Ok(initial_record)
+    }
+
+    pub async fn upload_file_and_wait(
+        self: &Arc<Self>,
+        source_path: String,
+        target_peer_id: Option<i64>,
+        target_peer_title: Option<String>,
+        display_name: Option<String>,
+        external_cancel: Arc<AtomicBool>,
+    ) -> Result<TransferRecord, String> {
+        let (client, peer_ref, source, staging_dir, max_chunk_bytes, mut transfer, cancel) =
+            self.prepare_upload(
+                source_path,
+                target_peer_id,
+                target_peer_title,
+                display_name,
+            )
+            .await?;
+
+        // Bridge job cancellation to the transfer cancel flag while upload executes.
+        let bridge_stop = Arc::new(AtomicBool::new(false));
+        let bridge_handle = {
+            let ext = Arc::clone(&external_cancel);
+            let inner = Arc::clone(&cancel);
+            let stop = Arc::clone(&bridge_stop);
+            tokio::spawn(async move {
+                while !stop.load(Ordering::Relaxed) {
+                    if ext.load(Ordering::Relaxed) {
+                        inner.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+            })
+        };
+
+        let outcome = self
+            .execute_upload(
+                client,
+                peer_ref,
+                &mut transfer,
+                source,
+                staging_dir.clone(),
+                max_chunk_bytes,
+                Arc::clone(&cancel),
+            )
+            .await;
+
+        bridge_stop.store(true, Ordering::Relaxed);
+        bridge_handle.abort();
+
+        self.finalize_upload(&mut transfer, &staging_dir, &cancel, outcome.clone())
+            .await;
+
+        match outcome {
+            Ok(()) => Ok(transfer),
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn prepare_upload(
+        &self,
+        source_path: String,
+        target_peer_id: Option<i64>,
+        target_peer_title: Option<String>,
+        display_name: Option<String>,
+    ) -> Result<
+        (
+            Client,
+            PeerRef,
+            PathBuf,
+            PathBuf,
+            u64,
+            TransferRecord,
+            Arc<AtomicBool>,
+        ),
+        String,
+    > {
         let (client, _) = self.active_client().await?;
         let settings = self.db.get_settings()?;
         let peer_id = target_peer_id.unwrap_or(settings.target_peer_id);
@@ -522,20 +623,26 @@ impl TelegramManager {
             return Err("Selected path is not a regular file.".to_string());
         }
 
-        let file_name = source
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("archive.bin")
-            .to_string();
+        let raw_name = display_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                source
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("archive.bin")
+                    .to_string()
+            });
+        let file_name = raw_name.replace(['/', '\\'], "__");
         let original_size = metadata.len();
         let transfer_id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
 
-        let mut transfer = TransferRecord {
+        let transfer = TransferRecord {
             id: transfer_id.clone(),
             kind: "upload".to_string(),
-            file_name: file_name.clone(),
-            source_path: Some(source_path.clone()),
+            file_name,
+            source_path: Some(source_path),
             dest_path: None,
             original_size,
             compressed_size: 0,
@@ -567,69 +674,72 @@ impl TelegramManager {
             .await
             .insert(transfer_id.clone(), Arc::clone(&cancel));
 
-        let mgr = Arc::clone(self);
         let staging_dir = PathBuf::from(&settings.staging_dir).join(&transfer_id);
         let max_chunk_bytes = settings.chunk_size_mib.saturating_mul(1024 * 1024);
 
-        tokio::spawn(async move {
-            let outcome = mgr
-                .execute_upload(
-                    client,
-                    peer_ref,
-                    &mut transfer,
-                    source,
-                    staging_dir.clone(),
-                    max_chunk_bytes,
-                    Arc::clone(&cancel),
-                )
-                .await;
+        Ok((
+            client,
+            peer_ref,
+            source,
+            staging_dir,
+            max_chunk_bytes,
+            transfer,
+            cancel,
+        ))
+    }
 
-            let _ = tokio::fs::remove_dir_all(&staging_dir).await;
-            mgr.cancel_flags.lock().await.remove(&transfer.id);
+    async fn finalize_upload(
+        &self,
+        transfer: &mut TransferRecord,
+        staging_dir: &PathBuf,
+        cancel: &Arc<AtomicBool>,
+        outcome: Result<(), String>,
+    ) {
+        let _ = tokio::fs::remove_dir_all(staging_dir).await;
+        self.cancel_flags.lock().await.remove(&transfer.id);
 
-            match outcome {
-                Ok(()) => {
-                    transfer.status = "completed".to_string();
-                    transfer.progress = 100.0;
-                    transfer.speed_bps = 0.0;
-                    transfer.stage_label = format!(
-                        "Uploaded {} chunk(s) to {}",
-                        transfer.chunk_count, transfer.peer_title
-                    );
-                    transfer.updated_at = Utc::now().to_rfc3339();
-                    let _ = mgr.db.upsert_transfer(&transfer);
-                    mgr.ws.emit(&WsEvent::TransferUpdated {
-                        transfer: transfer.clone(),
-                    });
-                    mgr.ws.emit_log(
-                        "info",
-                        format!("Uploaded {} ({} chunk(s)).", transfer.file_name, transfer.chunk_count),
-                    );
-                }
-                Err(err) => {
-                    transfer.status = if cancel.load(Ordering::Relaxed) {
-                        "cancelled".to_string()
-                    } else {
-                        "failed".to_string()
-                    };
-                    transfer.speed_bps = 0.0;
-                    transfer.stage_label = transfer.status.clone();
-                    transfer.error = Some(err.clone());
-                    transfer.updated_at = Utc::now().to_rfc3339();
-                    let _ = mgr.db.upsert_transfer(&transfer);
-                    mgr.ws.emit(&WsEvent::TransferUpdated {
-                        transfer: transfer.clone(),
-                    });
-                    mgr.ws
-                        .emit_log("error", format!("Upload failed for {}: {err}", transfer.file_name));
-                }
+        match outcome {
+            Ok(()) => {
+                transfer.status = "completed".to_string();
+                transfer.progress = 100.0;
+                transfer.speed_bps = 0.0;
+                transfer.stage_label = format!(
+                    "Uploaded {} chunk(s) to {}",
+                    transfer.chunk_count, transfer.peer_title
+                );
+                transfer.updated_at = Utc::now().to_rfc3339();
+                let _ = self.db.upsert_transfer(transfer);
+                self.ws.emit(&WsEvent::TransferUpdated {
+                    transfer: transfer.clone(),
+                });
+                self.ws.emit_log(
+                    "info",
+                    format!(
+                        "Uploaded {} ({} chunk(s)).",
+                        transfer.file_name, transfer.chunk_count
+                    ),
+                );
             }
-        });
-
-        Ok(self
-            .db
-            .get_transfer(&transfer_id)?
-            .expect("transfer just inserted"))
+            Err(err) => {
+                transfer.status = if cancel.load(Ordering::Relaxed) {
+                    "cancelled".to_string()
+                } else {
+                    "failed".to_string()
+                };
+                transfer.speed_bps = 0.0;
+                transfer.stage_label = transfer.status.clone();
+                transfer.error = Some(err.clone());
+                transfer.updated_at = Utc::now().to_rfc3339();
+                let _ = self.db.upsert_transfer(transfer);
+                self.ws.emit(&WsEvent::TransferUpdated {
+                    transfer: transfer.clone(),
+                });
+                self.ws.emit_log(
+                    "error",
+                    format!("Upload failed for {}: {err}", transfer.file_name),
+                );
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

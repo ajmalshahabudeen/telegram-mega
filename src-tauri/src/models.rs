@@ -114,6 +114,134 @@ pub struct DialogSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HfTokenSummary {
+    pub configured: bool,
+    pub skipped: bool,
+    pub token_masked: String,
+    pub username: Option<String>,
+    pub verified: bool,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredHfCredentials {
+    pub token: String,
+    pub skipped: bool,
+    pub username: Option<String>,
+    pub verified: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfCliStatus {
+    pub available: bool,
+    pub executable: Option<String>,
+    pub version: Option<String>,
+    pub supports_modern_cache: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfRepoFile {
+    pub path: String,
+    pub size: u64,
+    pub oid: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfRepoScanResult {
+    pub repo_id: String,
+    pub repo_type: String,
+    pub revision: String,
+    pub is_private: bool,
+    pub is_gated: bool,
+    pub total_files: usize,
+    pub total_size_bytes: u64,
+    pub files: Vec<HfRepoFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfStorageEstimate {
+    pub local_dir: String,
+    pub available_disk_bytes: u64,
+    pub total_disk_bytes: u64,
+    pub total_files: usize,
+    pub total_required_bytes: u64,
+    pub largest_file_bytes: u64,
+    pub estimated_save_storage_peak_bytes: u64,
+    pub estimated_normal_peak_bytes: u64,
+    pub save_storage_fits: bool,
+    pub normal_fits: bool,
+    pub disk_space_saved_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfQueueItemRecord {
+    pub id: String,
+    pub job_id: String,
+    pub item_index: usize,
+    pub relative_path: String,
+    pub size_bytes: u64,
+    pub status: String,
+    pub attempts: u32,
+    pub transfer_id: Option<String>,
+    pub error: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfJobRecord {
+    pub id: String,
+    pub repo_id: String,
+    pub repo_type: String,
+    pub revision: String,
+    pub download_scope: String,
+    pub storage_mode: String,
+    pub local_dir: String,
+    pub job_dir: String,
+    pub peer_id: i64,
+    pub peer_title: String,
+    pub total_files: usize,
+    pub completed_files: usize,
+    pub failed_files: usize,
+    pub total_bytes: u64,
+    pub completed_bytes: u64,
+    pub current_file: Option<String>,
+    pub current_stage: String,
+    pub retry_count: u32,
+    pub status: String,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub items: Vec<HfQueueItemRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfCacheSummary {
+    pub staging_dir: String,
+    pub staging_bytes: u64,
+    pub staging_file_count: usize,
+    pub system_cache_output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppProcessInfo {
+    pub pid: u32,
+    pub os: String,
+    pub arch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BootstrapState {
     pub auth_phase: AuthPhase,
     pub credentials: Option<CredentialsSummary>,
@@ -162,6 +290,12 @@ pub enum WsEvent {
         level: String,
         message: String,
         timestamp: String,
+    },
+    HfJobUpdated {
+        job: HfJobRecord,
+    },
+    HfTokenUpdated {
+        summary: HfTokenSummary,
     },
 }
 

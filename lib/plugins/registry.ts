@@ -1,4 +1,5 @@
 import { archiveLedgerInspectorPlugin } from "@/lib/plugins/builtin/archive-ledger-inspector"
+import { huggingFacePlugin } from "@/lib/plugins/builtin/hugging-face"
 import { storageInsightsPlugin } from "@/lib/plugins/builtin/storage-insights"
 import { getPluginCategoryMeta } from "@/lib/plugins/categories"
 import type {
@@ -15,6 +16,7 @@ import type {
  * 2. Import and append it to `PLUGIN_REGISTRY` below.
  */
 export const PLUGIN_REGISTRY: readonly PluginDefinition[] = [
+  huggingFacePlugin,
   storageInsightsPlugin,
   archiveLedgerInspectorPlugin,
 ]
@@ -94,6 +96,10 @@ export async function executePlugin(
 ): Promise<void> {
   if (plugin.kind === "dialog") {
     context.openDialog(plugin.id)
+    return
+  }
+  if (plugin.kind === "view") {
+    context.openView(plugin.id)
     return
   }
   await plugin.run(context)

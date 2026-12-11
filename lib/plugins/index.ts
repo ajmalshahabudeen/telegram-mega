@@ -18,4 +18,5 @@ export type {
   PluginDefinition,
   PluginIconProps,
   PluginPanelProps,
+  ViewPluginDefinition,
 } from "@/lib/plugins/types"

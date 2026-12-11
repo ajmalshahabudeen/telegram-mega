@@ -37,6 +37,7 @@ export function PluginsSettingsCard() {
   const setPluginsEnabled = useAppStore((s) => s.setPluginsEnabled)
   const togglePluginEnabled = useAppStore((s) => s.togglePluginEnabled)
   const setActivePluginId = useAppStore((s) => s.setActivePluginId)
+  const setActiveViewPluginId = useAppStore((s) => s.setActiveViewPluginId)
   const setActiveTab = useAppStore((s) => s.setActiveTab)
 
   const [busyKey, setBusyKey] = useState<string | null>(null)
@@ -89,7 +90,9 @@ export function PluginsSettingsCard() {
     try {
       await executePlugin(plugin, {
         openDialog: (id) => setActivePluginId(id),
+        openView: (id) => setActiveViewPluginId(id),
         closeDialog: () => setActivePluginId(null),
+        closeView: () => setActiveViewPluginId(null),
         navigateToTab: (tab) => setActiveTab(tab),
       })
     } catch (err) {

@@ -12,7 +12,9 @@ export interface PluginIconProps {
 
 export interface PluginContext {
   openDialog: (pluginId: string) => void
+  openView: (pluginId: string) => void
   closeDialog: () => void
+  closeView: () => void
   navigateToTab: (tab: AppTab) => void
 }
 
@@ -50,13 +52,20 @@ export interface DialogPluginDefinition extends PluginBaseDefinition {
   dialogClassName?: string
 }
 
+export interface ViewPluginDefinition extends PluginBaseDefinition {
+  kind: "view"
+  /** Full workspace view mounted inside CloudDriveApp when active. */
+  View: ComponentType<PluginPanelProps>
+}
+
 export interface ActionPluginDefinition extends PluginBaseDefinition {
   kind: "action"
   /** Action invoked directly when selected from the dock dropdown menu. */
   run: (context: PluginContext) => void | Promise<void>
 }
 
-export type PluginDefinition = DialogPluginDefinition | ActionPluginDefinition
+export type PluginDefinition =
+  DialogPluginDefinition | ViewPluginDefinition | ActionPluginDefinition
 
 export interface PluginCategoryMeta {
   label: string

@@ -13,8 +13,8 @@ use rusqlite::backup::Backup;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::models::{
-    AppSettings, CredentialsSummary, DEFAULT_CHUNK_SIZE_MIB, StoredCredentials,
-    TransferChunkRecord, TransferRecord,
+    AppSettings, CredentialsSummary, DEFAULT_CHUNK_SIZE_MIB, HfJobRecord, HfQueueItemRecord,
+    HfTokenSummary, StoredCredentials, StoredHfCredentials, TransferChunkRecord, TransferRecord,
 };
 
 #[derive(Clone)]
@@ -106,6 +106,54 @@ impl AppDatabase {
                 status TEXT NOT NULL,
                 FOREIGN KEY (transfer_id) REFERENCES transfers(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS hf_credentials (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                token TEXT NOT NULL,
+                skipped INTEGER NOT NULL DEFAULT 0,
+                username TEXT,
+                verified INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS hf_jobs (
+                id TEXT PRIMARY KEY,
+                repo_id TEXT NOT NULL,
+                repo_type TEXT NOT NULL,
+                revision TEXT NOT NULL,
+                download_scope TEXT NOT NULL,
+                storage_mode TEXT NOT NULL,
+                local_dir TEXT NOT NULL,
+                job_dir TEXT NOT NULL,
+                peer_id INTEGER NOT NULL DEFAULT 0,
+                peer_title TEXT NOT NULL DEFAULT 'Saved Messages',
+                total_files INTEGER NOT NULL,
+                completed_files INTEGER NOT NULL DEFAULT 0,
+                failed_files INTEGER NOT NULL DEFAULT 0,
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                completed_bytes INTEGER NOT NULL DEFAULT 0,
+                current_file TEXT,
+                current_stage TEXT NOT NULL DEFAULT '',
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS hf_queue_items (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                item_index INTEGER NOT NULL,
+                relative_path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                transfer_id TEXT,
+                error TEXT,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (job_id) REFERENCES hf_jobs(id) ON DELETE CASCADE
+            );
             ",
         )
         .map_err(|e| format!("Failed to initialize SQLite tables: {e}"))?;
@@ -114,8 +162,66 @@ impl AppDatabase {
             conn: Arc::new(Mutex::new(conn)),
         };
 
+        db.ensure_hf_tables()?;
         db.ensure_default_settings(default_download_dir, default_staging_dir)?;
         Ok(db)
+    }
+
+    pub fn ensure_hf_tables(&self) -> Result<(), String> {
+        let conn = self.lock()?;
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS hf_credentials (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                token TEXT NOT NULL,
+                skipped INTEGER NOT NULL DEFAULT 0,
+                username TEXT,
+                verified INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS hf_jobs (
+                id TEXT PRIMARY KEY,
+                repo_id TEXT NOT NULL,
+                repo_type TEXT NOT NULL,
+                revision TEXT NOT NULL,
+                download_scope TEXT NOT NULL,
+                storage_mode TEXT NOT NULL,
+                local_dir TEXT NOT NULL,
+                job_dir TEXT NOT NULL,
+                peer_id INTEGER NOT NULL DEFAULT 0,
+                peer_title TEXT NOT NULL DEFAULT 'Saved Messages',
+                total_files INTEGER NOT NULL,
+                completed_files INTEGER NOT NULL DEFAULT 0,
+                failed_files INTEGER NOT NULL DEFAULT 0,
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                completed_bytes INTEGER NOT NULL DEFAULT 0,
+                current_file TEXT,
+                current_stage TEXT NOT NULL DEFAULT '',
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS hf_queue_items (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                item_index INTEGER NOT NULL,
+                relative_path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                transfer_id TEXT,
+                error TEXT,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (job_id) REFERENCES hf_jobs(id) ON DELETE CASCADE
+            );
+            ",
+        )
+        .map_err(|e| format!("Failed to ensure Hugging Face SQLite tables: {e}"))?;
+        Ok(())
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
@@ -622,6 +728,298 @@ impl AppDatabase {
         live_conn
             .execute_batch("PRAGMA foreign_keys = ON; PRAGMA wal_checkpoint(TRUNCATE);")
             .map_err(|e| format!("Failed flushing restored WAL state: {e}"))?;
+        drop(live_conn);
+        self.ensure_hf_tables()?;
+        Ok(())
+    }
+
+    pub fn save_hf_credentials(
+        &self,
+        token: &str,
+        skipped: bool,
+        username: Option<&str>,
+        verified: bool,
+    ) -> Result<HfTokenSummary, String> {
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.lock()?;
+            conn.execute(
+                "INSERT INTO hf_credentials (id, token, skipped, username, verified, updated_at)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET
+                   token = excluded.token,
+                   skipped = excluded.skipped,
+                   username = excluded.username,
+                   verified = excluded.verified,
+                   updated_at = excluded.updated_at",
+                params![
+                    token,
+                    if skipped { 1 } else { 0 },
+                    username,
+                    if verified { 1 } else { 0 },
+                    now
+                ],
+            )
+            .map_err(|e| format!("Failed to save Hugging Face token: {e}"))?;
+        }
+        self.get_hf_token_summary()
+    }
+
+    pub fn clear_hf_credentials(&self) -> Result<HfTokenSummary, String> {
+        {
+            let conn = self.lock()?;
+            conn.execute("DELETE FROM hf_credentials WHERE id = 1", [])
+                .map_err(|e| format!("Failed to clear Hugging Face token: {e}"))?;
+        }
+        self.get_hf_token_summary()
+    }
+
+    pub fn get_hf_credentials(&self) -> Result<Option<StoredHfCredentials>, String> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT token, skipped, username, verified, updated_at
+             FROM hf_credentials WHERE id = 1",
+            [],
+            |row| {
+                Ok(StoredHfCredentials {
+                    token: row.get(0)?,
+                    skipped: row.get::<_, i64>(1)? != 0,
+                    username: row.get(2)?,
+                    verified: row.get::<_, i64>(3)? != 0,
+                    updated_at: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| format!("Failed to load Hugging Face credentials: {e}"))
+    }
+
+    pub fn get_hf_token_summary(&self) -> Result<HfTokenSummary, String> {
+        match self.get_hf_credentials()? {
+            Some(creds) => {
+                let has_token = !creds.token.trim().is_empty();
+                Ok(HfTokenSummary {
+                    configured: has_token || creds.skipped,
+                    skipped: creds.skipped && !has_token,
+                    token_masked: if has_token {
+                        mask_hash(&creds.token)
+                    } else {
+                        String::new()
+                    },
+                    username: creds.username,
+                    verified: creds.verified,
+                    updated_at: Some(creds.updated_at),
+                })
+            }
+            None => Ok(HfTokenSummary {
+                configured: false,
+                skipped: false,
+                token_masked: String::new(),
+                username: None,
+                verified: false,
+                updated_at: None,
+            }),
+        }
+    }
+
+    pub fn upsert_hf_job(&self, job: &HfJobRecord) -> Result<(), String> {
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed to start HF job transaction: {e}"))?;
+
+        tx.execute(
+            "INSERT INTO hf_jobs (
+                id, repo_id, repo_type, revision, download_scope, storage_mode,
+                local_dir, job_dir, peer_id, peer_title,
+                total_files, completed_files, failed_files, total_bytes, completed_bytes,
+                current_file, current_stage, retry_count, status, error, created_at, updated_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6,
+                ?7, ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14, ?15,
+                ?16, ?17, ?18, ?19, ?20, ?21, ?22
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                completed_files = excluded.completed_files,
+                failed_files = excluded.failed_files,
+                completed_bytes = excluded.completed_bytes,
+                current_file = excluded.current_file,
+                current_stage = excluded.current_stage,
+                retry_count = excluded.retry_count,
+                status = excluded.status,
+                error = excluded.error,
+                updated_at = excluded.updated_at",
+            params![
+                job.id,
+                job.repo_id,
+                job.repo_type,
+                job.revision,
+                job.download_scope,
+                job.storage_mode,
+                job.local_dir,
+                job.job_dir,
+                job.peer_id,
+                job.peer_title,
+                job.total_files as i64,
+                job.completed_files as i64,
+                job.failed_files as i64,
+                job.total_bytes as i64,
+                job.completed_bytes as i64,
+                job.current_file,
+                job.current_stage,
+                job.retry_count as i64,
+                job.status,
+                job.error,
+                job.created_at,
+                job.updated_at,
+            ],
+        )
+        .map_err(|e| format!("Failed to upsert HF job: {e}"))?;
+
+        for item in &job.items {
+            tx.execute(
+                "INSERT INTO hf_queue_items (
+                    id, job_id, item_index, relative_path, size_bytes,
+                    status, attempts, transfer_id, error, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                ON CONFLICT(id) DO UPDATE SET
+                    status = excluded.status,
+                    attempts = excluded.attempts,
+                    transfer_id = excluded.transfer_id,
+                    error = excluded.error,
+                    updated_at = excluded.updated_at",
+                params![
+                    item.id,
+                    item.job_id,
+                    item.item_index as i64,
+                    item.relative_path,
+                    item.size_bytes as i64,
+                    item.status,
+                    item.attempts as i64,
+                    item.transfer_id,
+                    item.error,
+                    item.updated_at,
+                ],
+            )
+            .map_err(|e| format!("Failed to upsert HF queue item: {e}"))?;
+        }
+
+        tx.commit()
+            .map_err(|e| format!("Failed to commit HF job transaction: {e}"))?;
+        Ok(())
+    }
+
+    pub fn list_hf_jobs(&self) -> Result<Vec<HfJobRecord>, String> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, repo_id, repo_type, revision, download_scope, storage_mode,
+                        local_dir, job_dir, peer_id, peer_title,
+                        total_files, completed_files, failed_files, total_bytes, completed_bytes,
+                        current_file, current_stage, retry_count, status, error, created_at, updated_at
+                 FROM hf_jobs ORDER BY created_at DESC",
+            )
+            .map_err(|e| format!("Failed to prepare HF jobs query: {e}"))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(HfJobRecord {
+                    id: row.get(0)?,
+                    repo_id: row.get(1)?,
+                    repo_type: row.get(2)?,
+                    revision: row.get(3)?,
+                    download_scope: row.get(4)?,
+                    storage_mode: row.get(5)?,
+                    local_dir: row.get(6)?,
+                    job_dir: row.get(7)?,
+                    peer_id: row.get(8)?,
+                    peer_title: row.get(9)?,
+                    total_files: row.get::<_, i64>(10)? as usize,
+                    completed_files: row.get::<_, i64>(11)? as usize,
+                    failed_files: row.get::<_, i64>(12)? as usize,
+                    total_bytes: row.get::<_, i64>(13)? as u64,
+                    completed_bytes: row.get::<_, i64>(14)? as u64,
+                    current_file: row.get(15)?,
+                    current_stage: row.get(16)?,
+                    retry_count: row.get::<_, i64>(17)? as u32,
+                    status: row.get(18)?,
+                    error: row.get(19)?,
+                    created_at: row.get(20)?,
+                    updated_at: row.get(21)?,
+                    items: Vec::new(),
+                })
+            })
+            .map_err(|e| format!("Failed to query HF jobs: {e}"))?;
+
+        let mut jobs = Vec::new();
+        for row in rows {
+            jobs.push(row.map_err(|e| format!("Failed to decode HF job row: {e}"))?);
+        }
+
+        let mut item_stmt = conn
+            .prepare(
+                "SELECT id, job_id, item_index, relative_path, size_bytes,
+                        status, attempts, transfer_id, error, updated_at
+                 FROM hf_queue_items WHERE job_id = ?1 ORDER BY item_index ASC",
+            )
+            .map_err(|e| format!("Failed to prepare HF queue item query: {e}"))?;
+
+        for job in &mut jobs {
+            let item_rows = item_stmt
+                .query_map(params![&job.id], |row| {
+                    Ok(HfQueueItemRecord {
+                        id: row.get(0)?,
+                        job_id: row.get(1)?,
+                        item_index: row.get::<_, i64>(2)? as usize,
+                        relative_path: row.get(3)?,
+                        size_bytes: row.get::<_, i64>(4)? as u64,
+                        status: row.get(5)?,
+                        attempts: row.get::<_, i64>(6)? as u32,
+                        transfer_id: row.get(7)?,
+                        error: row.get(8)?,
+                        updated_at: row.get(9)?,
+                    })
+                })
+                .map_err(|e| format!("Failed to query HF queue items: {e}"))?;
+            for item in item_rows {
+                job.items
+                    .push(item.map_err(|e| format!("Failed to decode HF queue item: {e}"))?);
+            }
+        }
+
+        Ok(jobs)
+    }
+
+    pub fn get_hf_job(&self, job_id: &str) -> Result<Option<HfJobRecord>, String> {
+        let all = self.list_hf_jobs()?;
+        Ok(all.into_iter().find(|j| j.id == job_id))
+    }
+
+    pub fn purge_hf_queue_items(&self, job_id: &str) -> Result<(), String> {
+        let conn = self.lock()?;
+        conn.execute(
+            "DELETE FROM hf_queue_items WHERE job_id = ?1",
+            params![job_id],
+        )
+        .map_err(|e| format!("Failed to purge temp HF queue items: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_hf_job(&self, job_id: &str) -> Result<(), String> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM hf_jobs WHERE id = ?1", params![job_id])
+            .map_err(|e| format!("Failed to delete HF job: {e}"))?;
+        Ok(())
+    }
+
+    pub fn clear_finished_hf_jobs(&self) -> Result<(), String> {
+        let conn = self.lock()?;
+        conn.execute(
+            "DELETE FROM hf_jobs WHERE status IN ('completed', 'failed', 'cancelled')",
+            [],
+        )
+        .map_err(|e| format!("Failed to clear finished HF jobs: {e}"))?;
         Ok(())
     }
 

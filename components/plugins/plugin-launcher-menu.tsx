@@ -31,7 +31,9 @@ const EMPTY_PLUGINS_KEY = "__no-available-plugins__"
 export function PluginLauncherMenu() {
   const settings = useAppStore((s) => s.settings)
   const activePluginId = useAppStore((s) => s.activePluginId)
+  const activeViewPluginId = useAppStore((s) => s.activeViewPluginId)
   const setActivePluginId = useAppStore((s) => s.setActivePluginId)
+  const setActiveViewPluginId = useAppStore((s) => s.setActiveViewPluginId)
   const setActiveTab = useAppStore((s) => s.setActiveTab)
 
   const [isOpen, setIsOpen] = useState(false)
@@ -52,7 +54,9 @@ export function PluginLauncherMenu() {
     try {
       await executePlugin(plugin, {
         openDialog: (id) => setActivePluginId(id),
+        openView: (id) => setActiveViewPluginId(id),
         closeDialog: () => setActivePluginId(null),
+        closeView: () => setActiveViewPluginId(null),
         navigateToTab: (tab) => setActiveTab(tab),
       })
     } catch (err) {
@@ -76,7 +80,8 @@ export function PluginLauncherMenu() {
     }
   }
 
-  const isHighlighted = isOpen || activePluginId !== null
+  const isHighlighted =
+    isOpen || activePluginId !== null || activeViewPluginId !== null
 
   return (
     <DropdownMenuTrigger isOpen={isOpen} onOpenChange={setIsOpen}>

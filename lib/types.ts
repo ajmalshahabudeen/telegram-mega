@@ -90,6 +90,106 @@ export interface DialogSummary {
   username: string | null
 }
 
+export interface HfTokenSummary {
+  configured: boolean
+  skipped: boolean
+  tokenMasked: string
+  username: string | null
+  verified: boolean
+  updatedAt: string | null
+}
+
+export interface HfCliStatus {
+  available: boolean
+  executable: string | null
+  version: string | null
+  supportsModernCache: boolean
+  error: string | null
+}
+
+export interface HfRepoFile {
+  path: string
+  size: number
+  oid: string | null
+}
+
+export interface HfRepoScanResult {
+  repoId: string
+  repoType: "model" | "dataset" | "space" | string
+  revision: string
+  isPrivate: boolean
+  isGated: boolean
+  totalFiles: number
+  totalSizeBytes: number
+  files: HfRepoFile[]
+}
+
+export interface HfStorageEstimate {
+  localDir: string
+  availableDiskBytes: number
+  totalDiskBytes: number
+  totalFiles: number
+  totalRequiredBytes: number
+  largestFileBytes: number
+  estimatedSaveStoragePeakBytes: number
+  estimatedNormalPeakBytes: number
+  saveStorageFits: boolean
+  normalFits: boolean
+  diskSpaceSavedBytes: number
+}
+
+export interface HfQueueItemRecord {
+  id: string
+  jobId: string
+  itemIndex: number
+  relativePath: string
+  sizeBytes: number
+  status: string
+  attempts: number
+  transferId: string | null
+  error: string | null
+  updatedAt: string
+}
+
+export interface HfJobRecord {
+  id: string
+  repoId: string
+  repoType: string
+  revision: string
+  downloadScope: "repo" | "files" | string
+  storageMode: "save_storage" | "normal" | string
+  localDir: string
+  jobDir: string
+  peerId: number
+  peerTitle: string
+  totalFiles: number
+  completedFiles: number
+  failedFiles: number
+  totalBytes: number
+  completedBytes: number
+  currentFile: string | null
+  currentStage: string
+  retryCount: number
+  status: string
+  error: string | null
+  createdAt: string
+  updatedAt: string
+  items: HfQueueItemRecord[]
+}
+
+export interface HfCacheSummary {
+  stagingDir: string
+  stagingBytes: number
+  stagingFileCount: number
+  systemCacheOutput: string
+}
+
+export interface AppProcessInfo {
+  pid: number
+  os: string
+  arch: string
+}
+
 export interface BootstrapState {
   authPhase: AuthPhase
   credentials: CredentialsSummary | null
@@ -141,4 +241,12 @@ export type WsEvent =
       level: string
       message: string
       timestamp: string
+    }
+  | {
+      type: "hf_job_updated"
+      job: HfJobRecord
+    }
+  | {
+      type: "hf_token_updated"
+      summary: HfTokenSummary
     }

@@ -7,6 +7,7 @@
   ],
   "permissions": [
     "core:default",
+    "core:app:allow-exit",
     "core:window:allow-close",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
@@ -21,12 +22,29 @@
     "fs:allow-size",
     "fs:allow-mkdir",
     "fs:allow-read-dir",
+    "fs:allow-remove",
     "fs:scope-appdata-recursive",
     "fs:scope-appcache-recursive",
     "fs:scope-download-recursive",
     "fs:scope-home-recursive",
+    "fs:scope-temp-recursive",
     "websocket:default",
     "shell:default",
+    {
+      "identifier": "shell:allow-execute",
+      "allow": [
+        { "name": "hf-version", "cmd": "hf", "args": ["version"] },
+        { "name": "huggingface-cli-version", "cmd": "huggingface-cli", "args": ["version"] }
+      ]
+    },
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [
+        { "name": "hf-version", "cmd": "hf", "args": ["version"] },
+        { "name": "huggingface-cli-version", "cmd": "huggingface-cli", "args": ["version"] }
+      ]
+    },
+    "shell:allow-kill",
     "upload:default",
     {
       "identifier": "http:default",
@@ -34,7 +52,10 @@
         { "url": "https://my.telegram.org/*" },
         { "url": "https://core.telegram.org/*" },
         { "url": "https://api.telegram.org/*" },
-        { "url": "https://telegram.org/*" }
+        { "url": "https://telegram.org/*" },
+        { "url": "https://huggingface.co/*" },
+        { "url": "https://*.huggingface.co/*" },
+        { "url": "https://hf.co/*" }
       ]
     }
   ]

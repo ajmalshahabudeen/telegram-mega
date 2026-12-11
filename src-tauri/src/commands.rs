@@ -3,8 +3,11 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::db::AppDatabase;
+use crate::hf::HfManager;
 use crate::models::{
-    AppSettings, AuthPhase, BootstrapState, DialogSummary, TransferRecord,
+    AppProcessInfo, AppSettings, AuthPhase, BootstrapState, DialogSummary, HfCacheSummary,
+    HfCliStatus, HfJobRecord, HfRepoFile, HfRepoScanResult, HfStorageEstimate, HfTokenSummary,
+    TransferRecord,
 };
 use crate::telegram::TelegramManager;
 use crate::ws::WsHub;
@@ -13,6 +16,7 @@ pub struct AppState {
     pub db: AppDatabase,
     pub ws: WsHub,
     pub telegram: Arc<TelegramManager>,
+    pub hf: Arc<HfManager>,
 }
 
 #[tauri::command]
@@ -152,4 +156,150 @@ pub async fn restore_database(
     source_path: String,
 ) -> Result<BootstrapState, String> {
     state.telegram.restore_database(source_path).await
+}
+
+#[tauri::command]
+pub async fn hf_get_token_summary(state: State<'_, AppState>) -> Result<HfTokenSummary, String> {
+    state.hf.get_token_summary()
+}
+
+#[tauri::command]
+pub async fn hf_save_and_verify_token(
+    state: State<'_, AppState>,
+    token: String,
+) -> Result<HfTokenSummary, String> {
+    state.hf.save_and_verify_token(token).await
+}
+
+#[tauri::command]
+pub async fn hf_skip_token_setup(state: State<'_, AppState>) -> Result<HfTokenSummary, String> {
+    state.hf.skip_token_setup()
+}
+
+#[tauri::command]
+pub async fn hf_clear_token(state: State<'_, AppState>) -> Result<HfTokenSummary, String> {
+    state.hf.clear_token()
+}
+
+#[tauri::command]
+pub async fn hf_check_cli(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<HfCliStatus, String> {
+    Ok(state.hf.check_cli(&app).await)
+}
+
+#[tauri::command]
+pub async fn hf_scan_repo(
+    state: State<'_, AppState>,
+    repo_input: String,
+    repo_type: Option<String>,
+    revision: Option<String>,
+) -> Result<HfRepoScanResult, String> {
+    state.hf.scan_repo(repo_input, repo_type, revision).await
+}
+
+#[tauri::command]
+pub async fn hf_calculate_storage(
+    state: State<'_, AppState>,
+    local_dir: String,
+    files: Vec<HfRepoFile>,
+) -> Result<HfStorageEstimate, String> {
+    state.hf.calculate_storage(local_dir, files).await
+}
+
+#[tauri::command]
+pub async fn hf_list_jobs(state: State<'_, AppState>) -> Result<Vec<HfJobRecord>, String> {
+    state.hf.list_jobs()
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn hf_start_job(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    repo_id: String,
+    repo_type: String,
+    revision: String,
+    download_scope: String,
+    storage_mode: String,
+    local_dir: String,
+    files: Vec<HfRepoFile>,
+    target_peer_id: Option<i64>,
+    target_peer_title: Option<String>,
+) -> Result<HfJobRecord, String> {
+    state
+        .hf
+        .start_job(
+            app,
+            repo_id,
+            repo_type,
+            revision,
+            download_scope,
+            storage_mode,
+            local_dir,
+            files,
+            target_peer_id,
+            target_peer_title,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn hf_retry_job(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<HfJobRecord, String> {
+    state.hf.retry_job(app, job_id).await
+}
+
+#[tauri::command]
+pub async fn hf_cancel_job(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
+    state.hf.cancel_job(&job_id).await
+}
+
+#[tauri::command]
+pub async fn hf_delete_job(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
+    state.hf.delete_job(&job_id).await
+}
+
+#[tauri::command]
+pub async fn hf_get_cache_summary(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<HfCacheSummary, String> {
+    state.hf.get_cache_summary(&app).await
+}
+
+#[tauri::command]
+pub async fn hf_clear_downloads_and_caches(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    prune_system_cache: bool,
+) -> Result<HfCacheSummary, String> {
+    state
+        .hf
+        .clear_downloads_and_caches(&app, prune_system_cache)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_app_process_info() -> Result<AppProcessInfo, String> {
+    Ok(AppProcessInfo {
+        pid: std::process::id(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
+    app.restart();
+}
+
+#[tauri::command]
+pub async fn exit_app(app: tauri::AppHandle, code: Option<i32>) -> Result<(), String> {
+    app.exit(code.unwrap_or(0));
+    Ok(())
 }

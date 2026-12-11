@@ -1,6 +1,7 @@
 mod commands;
 mod compression;
 mod db;
+mod hf;
 mod models;
 mod telegram;
 mod tray;
@@ -10,6 +11,7 @@ use tauri::{Manager, WindowEvent};
 
 use crate::commands::AppState;
 use crate::db::AppDatabase;
+use crate::hf::HfManager;
 use crate::telegram::TelegramManager;
 use crate::ws::WsHub;
 
@@ -56,11 +58,13 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
 
             let telegram = TelegramManager::new(db.clone(), ws.clone());
+            let hf = HfManager::new(db.clone(), ws.clone(), telegram.clone());
 
             app.manage(AppState {
                 db,
                 ws,
                 telegram: telegram.clone(),
+                hf,
             });
 
             tray::setup_tray(app.handle())?;
@@ -103,6 +107,23 @@ pub fn run() {
             commands::update_settings,
             commands::backup_database,
             commands::restore_database,
+            commands::hf_get_token_summary,
+            commands::hf_save_and_verify_token,
+            commands::hf_skip_token_setup,
+            commands::hf_clear_token,
+            commands::hf_check_cli,
+            commands::hf_scan_repo,
+            commands::hf_calculate_storage,
+            commands::hf_list_jobs,
+            commands::hf_start_job,
+            commands::hf_retry_job,
+            commands::hf_cancel_job,
+            commands::hf_delete_job,
+            commands::hf_get_cache_summary,
+            commands::hf_clear_downloads_and_caches,
+            commands::get_app_process_info,
+            commands::relaunch_app,
+            commands::exit_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

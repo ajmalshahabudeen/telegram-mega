@@ -34,6 +34,7 @@ const NAV_ITEMS: {
 
 export function FloatingDock() {
   const activeTab = useAppStore((s) => s.activeTab)
+  const activeViewPluginId = useAppStore((s) => s.activeViewPluginId)
   const setActiveTab = useAppStore((s) => s.setActiveTab)
   const pluginsEnabled = useAppStore((s) => s.settings?.pluginsEnabled ?? false)
   const { resolvedTheme, setTheme } = useTheme()
@@ -59,7 +60,7 @@ export function FloatingDock() {
     >
       {NAV_ITEMS.map((item) => {
         const Icon = item.icon
-        const isActive = activeTab === item.id
+        const isActive = !activeViewPluginId && activeTab === item.id
 
         return (
           <TooltipTrigger key={item.id}>
@@ -121,23 +122,31 @@ export function FloatingDock() {
           variant="ghost"
           size="sm"
           aria-label="Settings"
-          aria-current={activeTab === "settings" ? "page" : undefined}
+          aria-current={
+            !activeViewPluginId && activeTab === "settings" ? "page" : undefined
+          }
           onPress={() => setActiveTab("settings")}
           className={cn(
             "relative h-10 rounded-full px-4 transition-colors",
-            activeTab === "settings"
+            !activeViewPluginId && activeTab === "settings"
               ? "text-primary-foreground hover:bg-transparent hover:text-primary-foreground"
               : "text-muted-foreground hover:text-foreground"
           )}
         >
-          {activeTab === "settings" ? (
+          {!activeViewPluginId && activeTab === "settings" ? (
             <motion.span
               layoutId="floating-dock-pill"
               transition={{ type: "spring", stiffness: 420, damping: 32 }}
               className="absolute inset-0 -z-10 rounded-full bg-primary"
             />
           ) : null}
-          <GearSixIcon weight={activeTab === "settings" ? "fill" : "regular"} />
+          <GearSixIcon
+            weight={
+              !activeViewPluginId && activeTab === "settings"
+                ? "fill"
+                : "regular"
+            }
+          />
           <span className="hidden sm:inline">Settings</span>
         </Button>
         <Tooltip>Settings</Tooltip>

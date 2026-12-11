@@ -25,6 +25,8 @@ import {
   type BootstrapState,
   type CredentialsSummary,
   type DialogSummary,
+  type HfJobRecord,
+  type HfTokenSummary,
   type TransferRecord,
   type UserSummary,
   type WsEvent,
@@ -57,9 +59,17 @@ interface AppStoreState {
   syncingCloud: boolean
   logs: LogEntry[]
   activePluginId: string | null
+  activeViewPluginId: string | null
+  hfToken: HfTokenSummary | null
+  hfJobs: HfJobRecord[]
 
   setActiveTab: (tab: AppTab) => void
   setActivePluginId: (pluginId: string | null) => void
+  setActiveViewPluginId: (pluginId: string | null) => void
+  setHfToken: (summary: HfTokenSummary | null) => void
+  setHfJobs: (jobs: HfJobRecord[]) => void
+  upsertHfJob: (job: HfJobRecord) => void
+  removeHfJob: (jobId: string) => void
   setWsConnected: (connected: boolean) => void
   clearAuthError: () => void
   bootstrap: () => Promise<void>
@@ -93,10 +103,10 @@ interface AppStoreState {
   handleWsEvent: (event: WsEvent) => void
 }
 
-function upsertTransferInList(
-  list: TransferRecord[],
-  incoming: TransferRecord
-): TransferRecord[] {
+function upsertRecordById<T extends { id: string }>(
+  list: T[],
+  incoming: T
+): T[] {
   const index = list.findIndex((item) => item.id === incoming.id)
   if (index === -1) {
     return [incoming, ...list]
@@ -112,25 +122,35 @@ async function patchAndPersistSettings(
   buildPatch: (current: AppSettings) => Partial<AppSettings>,
   extraState?: (
     next: AppSettings,
-    currentActivePluginId: string | null
+    currentActivePluginId: string | null,
+    currentActiveViewPluginId: string | null
   ) => Partial<AppStoreState>
 ): Promise<void> {
   const previous = get().settings
   const previousActivePluginId = get().activePluginId
+  const previousActiveViewPluginId = get().activeViewPluginId
   const base: AppSettings = previous ?? DEFAULT_APP_SETTINGS
   const nextSettings: AppSettings = {
     ...base,
     ...buildPatch(base),
   }
   const nextExtra = extraState
-    ? extraState(nextSettings, previousActivePluginId)
+    ? extraState(
+        nextSettings,
+        previousActivePluginId,
+        previousActiveViewPluginId
+      )
     : {}
   set({ settings: nextSettings, ...nextExtra })
   try {
     const saved = await updateSettings(nextSettings)
     set({ settings: saved })
   } catch (err) {
-    set({ settings: previous, activePluginId: previousActivePluginId })
+    set({
+      settings: previous,
+      activePluginId: previousActivePluginId,
+      activeViewPluginId: previousActiveViewPluginId,
+    })
     throw err
   }
 }
@@ -155,9 +175,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   syncingCloud: false,
   logs: [],
   activePluginId: null,
+  activeViewPluginId: null,
+  hfToken: null,
+  hfJobs: [],
 
-  setActiveTab: (activeTab) => set({ activeTab }),
+  setActiveTab: (activeTab) => set({ activeTab, activeViewPluginId: null }),
   setActivePluginId: (activePluginId) => set({ activePluginId }),
+  setActiveViewPluginId: (activeViewPluginId) => set({ activeViewPluginId }),
+  setHfToken: (hfToken) => set({ hfToken }),
+  setHfJobs: (hfJobs) => set({ hfJobs }),
+  upsertHfJob: (job) =>
+    set((state) => ({ hfJobs: upsertRecordById(state.hfJobs, job) })),
+  removeHfJob: (jobId) =>
+    set((state) => ({
+      hfJobs: state.hfJobs.filter((j) => j.id !== jobId),
+    })),
   setWsConnected: (wsConnected) => set({ wsConnected }),
   clearAuthError: () => set({ authError: null }),
 
@@ -241,7 +273,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ authBusy: true, authError: null })
     try {
       await logoutTelegram(clearCredentials)
-      set({ activePluginId: null })
+      set({ activePluginId: null, activeViewPluginId: null })
       await get().bootstrap()
       set({ authBusy: false })
     } catch (err) {
@@ -261,7 +293,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   uploadFile: async (sourcePath, targetPeerId, targetPeerTitle) => {
     const record = await startUpload(sourcePath, targetPeerId, targetPeerTitle)
     set((state) => ({
-      transfers: upsertTransferInList(state.transfers, record),
+      transfers: upsertRecordById(state.transfers, record),
     }))
     return record
   },
@@ -269,7 +301,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   downloadCloudFile: async (sourceTransferId, destPath) => {
     const record = await startDownload(sourceTransferId, destPath)
     set((state) => ({
-      transfers: upsertTransferInList(state.transfers, record),
+      transfers: upsertRecordById(state.transfers, record),
     }))
     return record
   },
@@ -320,6 +352,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         !saved.disabledPluginIds.includes(state.activePluginId)
           ? state.activePluginId
           : null,
+      activeViewPluginId:
+        saved.pluginsEnabled &&
+        state.activeViewPluginId &&
+        !saved.disabledPluginIds.includes(state.activeViewPluginId)
+          ? state.activeViewPluginId
+          : null,
     }))
   },
 
@@ -334,8 +372,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get,
       set,
       () => ({ pluginsEnabled: enabled }),
-      (next, activePluginId) => ({
+      (next, activePluginId, activeViewPluginId) => ({
         activePluginId: next.pluginsEnabled ? activePluginId : null,
+        activeViewPluginId: next.pluginsEnabled ? activeViewPluginId : null,
       })
     ),
 
@@ -351,11 +390,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             : [...current.disabledPluginIds, pluginId]
         return { disabledPluginIds: nextDisabled }
       },
-      (next, activePluginId) => ({
+      (next, activePluginId, activeViewPluginId) => ({
         activePluginId:
           activePluginId && next.disabledPluginIds.includes(activePluginId)
             ? null
             : activePluginId,
+        activeViewPluginId:
+          activeViewPluginId &&
+          next.disabledPluginIds.includes(activeViewPluginId)
+            ? null
+            : activeViewPluginId,
       })
     ),
 
@@ -380,6 +424,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       cloudFiles: data.cloudFiles,
       dialogs: data.dialogs,
       activePluginId: null,
+      activeViewPluginId: null,
+      hfToken: null,
+      hfJobs: [],
     })
     return data
   },
@@ -401,11 +448,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     if (event.type === "transfer_updated") {
       set((state) => {
-        const transfers = upsertTransferInList(state.transfers, event.transfer)
+        const transfers = upsertRecordById(state.transfers, event.transfer)
         const cloudFiles =
           event.transfer.kind === "upload" &&
           event.transfer.status === "completed"
-            ? upsertTransferInList(state.cloudFiles, event.transfer)
+            ? upsertRecordById(state.cloudFiles, event.transfer)
             : state.cloudFiles
         return { transfers, cloudFiles }
       })
@@ -452,6 +499,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           ...state.logs,
         ].slice(0, 60),
       }))
+      return
+    }
+
+    if (event.type === "hf_job_updated") {
+      set((state) => ({
+        hfJobs: upsertRecordById(state.hfJobs, event.job),
+      }))
+      return
+    }
+
+    if (event.type === "hf_token_updated") {
+      set({ hfToken: event.summary })
     }
   },
 }))
