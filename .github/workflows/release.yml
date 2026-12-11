@@ -1,0 +1,116 @@
+name: Release Windows Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    name: Build Windows MSI & EXE
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@v5
+        with:
+          path: ~\.bun\install\cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build Tauri Windows installers (.msi & .exe)
+        run: bun run tauri build --ci --target x86_64-pc-windows-msvc --bundles msi,nsis
+
+      - name: Stage MSI and EXE installers
+        shell: pwsh
+        run: |
+          $msiFiles = @(Get-ChildItem -Path "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi" -Filter "*.msi" -ErrorAction SilentlyContinue)
+          $exeFiles = @(Get-ChildItem -Path "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue)
+
+          if ($msiFiles.Count -eq 0) {
+            throw "Expected at least one .msi installer in src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi"
+          }
+          if ($exeFiles.Count -eq 0) {
+            throw "Expected at least one .exe installer in src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis"
+          }
+
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          foreach ($file in ($msiFiles + $exeFiles)) {
+            Write-Host "Staging $($file.Name) ($($file.FullName))"
+            Copy-Item -Path $file.FullName -Destination "release-assets/" -Force
+          }
+
+      - name: Upload workflow build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-installers-${{ github.ref_name }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish installers to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $assets = @(Get-ChildItem -Path "release-assets" -File | Select-Object -ExpandProperty FullName)
+          if ($assets.Count -eq 0) {
+            throw "No staged installer files found in release-assets/"
+          }
+
+          $isPrerelease = $env:TAG_NAME -match '-'
+
+          # Prevent pwsh from turning non-zero exit / stderr on `gh release view` into a terminating error.
+          $prevEAP = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          $PSNativeCommandUseErrorActionPreference = $false
+          & gh release view "$env:TAG_NAME" --repo "$env:GITHUB_REPO" 2>&1 | Out-Null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEAP
+
+          if ($releaseExists) {
+            Write-Host "Release $env:TAG_NAME already exists; uploading assets with --clobber..."
+            & gh release upload "$env:TAG_NAME" @assets --repo "$env:GITHUB_REPO" --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host "Creating GitHub Release $env:TAG_NAME..."
+            $ghArgs = @("release", "create", "$env:TAG_NAME") + $assets + @("--repo", "$env:GITHUB_REPO", "--title", "$env:TAG_NAME", "--generate-notes")
+            if ($isPrerelease) {
+              $ghArgs += "--prerelease"
+            }
+            & gh @ghArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

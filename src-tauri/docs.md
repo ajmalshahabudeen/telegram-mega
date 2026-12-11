@@ -4,9 +4,9 @@ This folder contains the Tauri v2 Rust backend configuration, capabilities, SQLi
 
 ## Files
 
-- `tauri.conf.json`: Main Tauri v2 configuration (`productName`, Next.js `bun dev` / `bun build` hooks, `frontendDist: "../out"`, bundle icons, and main window configuration with `"decorations": false` for the custom titlebar). Updated for frameless custom titlebar.
+- `tauri.conf.json`: Main Tauri v2 configuration (`productName`, Next.js `bun run dev` / `bun run build` hooks, `frontendDist: "../out"`, bundle icons, and main window configuration with `"decorations": false` for the custom titlebar). Updated `beforeBuildCommand` / `beforeDevCommand` to invoke `package.json` scripts via `bun run` instead of Bun's built-in bundler.
 - `capabilities/default.json`: Tauri v2 ACL capability definition for `main`, enabling window controls plus permissions for `opener`, `dialog`, `fs` (`$APPDATA/**`, `$APPCACHE/**`, `$DOWNLOAD/**`, `$HOME/**`), `websocket`, `shell`, `upload`, and `http` (`my.telegram.org`, `core.telegram.org`, `api.telegram.org`, `telegram.org`). Updated when integrating all plugins.
-- `Cargo.toml` / `Cargo.lock` / `build.rs`: Rust crate manifest configuring Tauri v2 (`tray-icon` feature), all 8 plugins, `grammers-*` (`0.12.0`), `rusqlite` (`0.44.0` bundled + backup), `zstd` (`0.14.5`), `tokio-tungstenite` (`0.30.0`), `sha2`, and `md5`.
+- `Cargo.toml` / `Cargo.lock` / `build.rs`: Rust crate manifest configuring Tauri v2 (`tray-icon` feature), all 8 plugins (`tauri-plugin-http` aligned to `2.10.0` in `Cargo.lock` to match `@tauri-apps/plugin-http`), `grammers-*` (`0.12.0`), `rusqlite` (`0.44.0` bundled + backup), `zstd` (`0.14.5`), `tokio-tungstenite` (`0.30.0`), `sha2`, and `md5`.
 - `src/main.rs`: Desktop binary entry point generated during `init`.
 - `src/lib.rs`: Tauri builder initializing `single-instance` first, all plugins (`opener`, `websocket`, `fs`, `shell`, `upload`, `http`, `dialog`), `AppState`, system tray (`tray::setup_tray`), close-to-tray handling (`WindowEvent::CloseRequested`), and startup MTProto session restoration.
 - `src/models.rs`: Shared Serde models (`AuthPhase`, `AppSettings`, `TransferRecord`, `TransferChunkRecord`, `DialogSummary`, `BootstrapState`, `WsEvent`, `TelegramManifestCaption`, `DEFAULT_CHUNK_SIZE_MIB = 1900`). Created for IPC/DB/WS schemas.
