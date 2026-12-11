@@ -30,6 +30,20 @@ export interface AppSettings {
   minimizeToTray: boolean
   targetPeerId: number
   targetPeerTitle: string
+  pluginsEnabled: boolean
+  disabledPluginIds: string[]
+}
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  chunkSizeMib: 1900,
+  compressionLevel: 3,
+  downloadDir: "",
+  stagingDir: "",
+  minimizeToTray: true,
+  targetPeerId: 0,
+  targetPeerTitle: "Saved Messages",
+  pluginsEnabled: false,
+  disabledPluginIds: [],
 }
 
 export interface TransferChunkRecord {

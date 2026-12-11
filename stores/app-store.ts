@@ -17,16 +17,17 @@ import {
   syncCloudFiles,
   updateSettings,
 } from "@/lib/tauri-api"
-import type {
-  AppSettings,
-  AppTab,
-  AuthPhase,
-  BootstrapState,
-  CredentialsSummary,
-  DialogSummary,
-  TransferRecord,
-  UserSummary,
-  WsEvent,
+import {
+  DEFAULT_APP_SETTINGS,
+  type AppSettings,
+  type AppTab,
+  type AuthPhase,
+  type BootstrapState,
+  type CredentialsSummary,
+  type DialogSummary,
+  type TransferRecord,
+  type UserSummary,
+  type WsEvent,
 } from "@/lib/types"
 
 export interface LogEntry {
@@ -55,8 +56,10 @@ interface AppStoreState {
   dialogs: DialogSummary[]
   syncingCloud: boolean
   logs: LogEntry[]
+  activePluginId: string | null
 
   setActiveTab: (tab: AppTab) => void
+  setActivePluginId: (pluginId: string | null) => void
   setWsConnected: (connected: boolean) => void
   clearAuthError: () => void
   bootstrap: () => Promise<void>
@@ -83,6 +86,8 @@ interface AppStoreState {
   removeTransfer: (transferId: string) => Promise<void>
   saveSettings: (next: AppSettings) => Promise<void>
   setDefaultDestination: (peerId: number, title: string) => Promise<void>
+  setPluginsEnabled: (enabled: boolean) => Promise<void>
+  togglePluginEnabled: (pluginId: string, enabled: boolean) => Promise<void>
   backupDbToFile: (destPath: string) => Promise<number>
   restoreDbFromFile: (sourcePath: string) => Promise<BootstrapState>
   handleWsEvent: (event: WsEvent) => void
@@ -99,6 +104,35 @@ function upsertTransferInList(
   const next = [...list]
   next[index] = incoming
   return next
+}
+
+async function patchAndPersistSettings(
+  get: () => AppStoreState,
+  set: (partial: Partial<AppStoreState>) => void,
+  buildPatch: (current: AppSettings) => Partial<AppSettings>,
+  extraState?: (
+    next: AppSettings,
+    currentActivePluginId: string | null
+  ) => Partial<AppStoreState>
+): Promise<void> {
+  const previous = get().settings
+  const previousActivePluginId = get().activePluginId
+  const base: AppSettings = previous ?? DEFAULT_APP_SETTINGS
+  const nextSettings: AppSettings = {
+    ...base,
+    ...buildPatch(base),
+  }
+  const nextExtra = extraState
+    ? extraState(nextSettings, previousActivePluginId)
+    : {}
+  set({ settings: nextSettings, ...nextExtra })
+  try {
+    const saved = await updateSettings(nextSettings)
+    set({ settings: saved })
+  } catch (err) {
+    set({ settings: previous, activePluginId: previousActivePluginId })
+    throw err
+  }
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
@@ -120,8 +154,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   dialogs: [],
   syncingCloud: false,
   logs: [],
+  activePluginId: null,
 
   setActiveTab: (activeTab) => set({ activeTab }),
+  setActivePluginId: (activePluginId) => set({ activePluginId }),
   setWsConnected: (wsConnected) => set({ wsConnected }),
   clearAuthError: () => set({ authError: null }),
 
@@ -205,6 +241,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ authBusy: true, authError: null })
     try {
       await logoutTelegram(clearCredentials)
+      set({ activePluginId: null })
       await get().bootstrap()
       set({ authBusy: false })
     } catch (err) {
@@ -275,33 +312,52 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   saveSettings: async (next) => {
     const saved = await updateSettings(next)
-    set({ settings: saved })
+    set((state) => ({
+      settings: saved,
+      activePluginId:
+        saved.pluginsEnabled &&
+        state.activePluginId &&
+        !saved.disabledPluginIds.includes(state.activePluginId)
+          ? state.activePluginId
+          : null,
+    }))
   },
 
-  setDefaultDestination: async (peerId, title) => {
-    const current = get().settings ?? {
-      chunkSizeMib: 1900,
-      compressionLevel: 3,
-      downloadDir: "",
-      stagingDir: "",
-      minimizeToTray: true,
-      targetPeerId: 0,
-      targetPeerTitle: "Saved Messages",
-    }
-    const nextSettings: AppSettings = {
-      ...current,
+  setDefaultDestination: async (peerId, title) =>
+    patchAndPersistSettings(get, set, () => ({
       targetPeerId: peerId,
       targetPeerTitle: title,
-    }
-    set({ settings: nextSettings })
-    try {
-      const saved = await updateSettings(nextSettings)
-      set({ settings: saved })
-    } catch (err) {
-      set({ settings: current })
-      throw err
-    }
-  },
+    })),
+
+  setPluginsEnabled: async (enabled) =>
+    patchAndPersistSettings(
+      get,
+      set,
+      () => ({ pluginsEnabled: enabled }),
+      (next, activePluginId) => ({
+        activePluginId: next.pluginsEnabled ? activePluginId : null,
+      })
+    ),
+
+  togglePluginEnabled: async (pluginId, enabled) =>
+    patchAndPersistSettings(
+      get,
+      set,
+      (current) => {
+        const nextDisabled = enabled
+          ? current.disabledPluginIds.filter((id) => id !== pluginId)
+          : current.disabledPluginIds.includes(pluginId)
+            ? current.disabledPluginIds
+            : [...current.disabledPluginIds, pluginId]
+        return { disabledPluginIds: nextDisabled }
+      },
+      (next, activePluginId) => ({
+        activePluginId:
+          activePluginId && next.disabledPluginIds.includes(activePluginId)
+            ? null
+            : activePluginId,
+      })
+    ),
 
   backupDbToFile: async (destPath) => {
     return backupDatabase(destPath)
@@ -323,6 +379,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       transfers: data.transfers,
       cloudFiles: data.cloudFiles,
       dialogs: data.dialogs,
+      activePluginId: null,
     })
     return data
   },

@@ -18,6 +18,7 @@ import {
 } from "@phosphor-icons/react"
 import { toast } from "sonner"
 
+import { PluginsSettingsCard } from "@/components/plugins/plugins-settings-card"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
   AlertDialogAction,
@@ -58,7 +59,7 @@ import {
   pickDirectory,
   pickRestoreDatabaseFile,
 } from "@/lib/tauri-api"
-import type { AppSettings } from "@/lib/types"
+import { DEFAULT_APP_SETTINGS, type AppSettings } from "@/lib/types"
 import { useAppStore } from "@/stores/app-store"
 
 const COMPRESSION_LEVELS = [
@@ -82,7 +83,7 @@ export function SettingsView() {
   const restoreDbFromFile = useAppStore((s) => s.restoreDbFromFile)
   const logout = useAppStore((s) => s.logout)
 
-  const [draft, setDraft] = useState<AppSettings | null>(null)
+  const [draft, setDraft] = useState<Partial<AppSettings>>({})
   const [saving, setSaving] = useState(false)
   const [backingUp, setBackingUp] = useState(false)
   const [restoring, setRestoring] = useState(false)
@@ -90,24 +91,19 @@ export function SettingsView() {
   const [checkingNet, setCheckingNet] = useState(false)
   const [netResult, setNetResult] = useState<EndpointCheckResult | null>(null)
 
-  const effectiveSettings: AppSettings = draft ??
-    settings ?? {
-      chunkSizeMib: 1900,
-      compressionLevel: 3,
-      downloadDir: "",
-      stagingDir: "",
-      minimizeToTray: true,
-      targetPeerId: 0,
-      targetPeerTitle: "Saved Messages",
-    }
+  const baseSettings: AppSettings = settings ?? DEFAULT_APP_SETTINGS
+  const effectiveSettings: AppSettings = {
+    ...baseSettings,
+    ...draft,
+  }
 
   const dialogOptions = resolveDialogOptions(dialogs, effectiveSettings)
 
   const updateDraft = (patch: Partial<AppSettings>) => {
-    setDraft({
-      ...effectiveSettings,
+    setDraft((prev) => ({
+      ...prev,
       ...patch,
-    })
+    }))
   }
 
   const handleBrowseDir = async (
@@ -139,7 +135,7 @@ export function SettingsView() {
         ...effectiveSettings,
         chunkSizeMib: normalizedChunk,
       })
-      setDraft(null)
+      setDraft({})
       toast.success("Settings saved to SQLite.")
     } catch (err) {
       toast.error(
@@ -211,7 +207,7 @@ export function SettingsView() {
         return
       }
       const restored = await restoreDbFromFile(sourcePath)
-      setDraft(null)
+      setDraft({})
       toast.success(
         restored.authPhase === "authorized"
           ? "Database restored and Telegram session reconnected."
@@ -497,6 +493,8 @@ export function SettingsView() {
           </CardFooter>
         </form>
       </Card>
+
+      <PluginsSettingsCard />
 
       <Card>
         <CardHeader>

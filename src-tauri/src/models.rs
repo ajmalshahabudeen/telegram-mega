@@ -56,6 +56,10 @@ pub struct AppSettings {
     pub minimize_to_tray: bool,
     pub target_peer_id: i64,
     pub target_peer_title: String,
+    #[serde(default)]
+    pub plugins_enabled: bool,
+    #[serde(default)]
+    pub disabled_plugin_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

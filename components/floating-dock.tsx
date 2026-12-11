@@ -12,6 +12,7 @@ import {
   UploadSimpleIcon,
 } from "@phosphor-icons/react"
 
+import { PluginLauncherMenu } from "@/components/plugins/plugin-launcher-menu"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Tooltip, TooltipTrigger } from "@/components/ui/tooltip"
@@ -34,6 +35,7 @@ const NAV_ITEMS: {
 export function FloatingDock() {
   const activeTab = useAppStore((s) => s.activeTab)
   const setActiveTab = useAppStore((s) => s.setActiveTab)
+  const pluginsEnabled = useAppStore((s) => s.settings?.pluginsEnabled ?? false)
   const { resolvedTheme, setTheme } = useTheme()
   const mounted = useSyncExternalStore(
     emptySubscribe,
@@ -110,6 +112,8 @@ export function FloatingDock() {
           {isDark ? "Switch to light theme" : "Switch to dark theme"}
         </Tooltip>
       </TooltipTrigger>
+
+      {pluginsEnabled ? <PluginLauncherMenu /> : null}
 
       <TooltipTrigger>
         <Button

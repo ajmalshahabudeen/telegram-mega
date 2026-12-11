@@ -133,6 +133,8 @@ impl AppDatabase {
             ("minimize_to_tray", "true".to_string()),
             ("target_peer_id", "0".to_string()),
             ("target_peer_title", "Saved Messages".to_string()),
+            ("plugins_enabled", "false".to_string()),
+            ("disabled_plugin_ids", "[]".to_string()),
         ];
 
         let conn = self.lock()?;
@@ -180,6 +182,15 @@ impl AppDatabase {
             .get("target_peer_id")
             .and_then(|v| v.parse::<i64>().ok())
             .unwrap_or(0);
+        let plugins_enabled = map
+            .get("plugins_enabled")
+            .map(|v| v == "true")
+            .unwrap_or(false);
+        let disabled_plugin_ids = map
+            .get("disabled_plugin_ids")
+            .and_then(|v| serde_json::from_str::<Vec<String>>(v).ok())
+            .map(sanitize_plugin_ids)
+            .unwrap_or_default();
 
         Ok(AppSettings {
             chunk_size_mib,
@@ -192,12 +203,17 @@ impl AppDatabase {
                 .get("target_peer_title")
                 .cloned()
                 .unwrap_or_else(|| "Saved Messages".to_string()),
+            plugins_enabled,
+            disabled_plugin_ids,
         })
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<AppSettings, String> {
         let clamped_chunk = settings.chunk_size_mib.clamp(10, DEFAULT_CHUNK_SIZE_MIB);
         let clamped_level = settings.compression_level.clamp(1, 19);
+        let sanitized_disabled_plugins = sanitize_plugin_ids(settings.disabled_plugin_ids.clone());
+        let disabled_plugins_json = serde_json::to_string(&sanitized_disabled_plugins)
+            .map_err(|e| format!("Failed to serialize disabled_plugin_ids: {e}"))?;
         let pairs = [
             ("chunk_size_mib", clamped_chunk.to_string()),
             ("compression_level", clamped_level.to_string()),
@@ -206,6 +222,8 @@ impl AppDatabase {
             ("minimize_to_tray", settings.minimize_to_tray.to_string()),
             ("target_peer_id", settings.target_peer_id.to_string()),
             ("target_peer_title", settings.target_peer_title.clone()),
+            ("plugins_enabled", settings.plugins_enabled.to_string()),
+            ("disabled_plugin_ids", disabled_plugins_json),
         ];
 
         {
@@ -731,6 +749,17 @@ fn mask_hash(hash: &str) -> String {
     }
 }
 
+fn sanitize_plugin_ids(ids: Vec<String>) -> Vec<String> {
+    let mut seen = Vec::with_capacity(ids.len());
+    for raw in ids {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !seen.iter().any(|existing| existing == trimmed) {
+            seen.push(trimmed.to_string());
+        }
+    }
+    seen
+}
+
 #[derive(Debug)]
 pub struct AppSessionError(pub String);
 
@@ -866,5 +895,55 @@ impl Session for AppSession {
                 .map_err(AppSessionError)?;
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persists_plugin_settings_and_sanitizes_ids() {
+        let mut db_path = std::env::temp_dir();
+        let unique = format!(
+            "telegram_mega_test_{}_{}.db",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        );
+        db_path.push(&unique);
+
+        let db = AppDatabase::open(&db_path, "C:/Downloads", "C:/Staging")
+            .expect("open temp sqlite db");
+
+        let initial = db.get_settings().expect("read initial settings");
+        assert!(!initial.plugins_enabled);
+        assert!(initial.disabled_plugin_ids.is_empty());
+
+        let updated = db
+            .save_settings(&AppSettings {
+                plugins_enabled: true,
+                disabled_plugin_ids: vec![
+                    " storage-insights ".to_string(),
+                    "".to_string(),
+                    "storage-insights".to_string(),
+                    "archive-ledger-inspector".to_string(),
+                ],
+                ..initial
+            })
+            .expect("save plugin settings");
+
+        assert!(updated.plugins_enabled);
+        assert_eq!(
+            updated.disabled_plugin_ids,
+            vec![
+                "storage-insights".to_string(),
+                "archive-ledger-inspector".to_string()
+            ]
+        );
+
+        drop(db);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
     }
 }

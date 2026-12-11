@@ -11,6 +11,7 @@ import {
 
 import { AuthScreen } from "@/components/auth-screen"
 import { FloatingDock } from "@/components/floating-dock"
+import { PluginDialogHost } from "@/components/plugins/plugin-dialog-host"
 import { Badge } from "@/components/ui/badge"
 import { DownloadView } from "@/components/views/download-view"
 import { HistoryView } from "@/components/views/history-view"
@@ -115,6 +116,7 @@ export function CloudDriveApp() {
           </AnimatePresence>
 
           <FloatingDock />
+          <PluginDialogHost />
         </div>
       )}
     </MotionConfig>
