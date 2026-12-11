@@ -19,6 +19,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Input } from "@/components/ui/input"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { formatBytes, formatDateTime } from "@/lib/format"
 import type {
   DialogPluginDefinition,
@@ -129,37 +130,39 @@ function ArchiveLedgerInspectorPanel({ onClose }: PluginPanelProps) {
           </EmptyHeader>
         </Empty>
       ) : (
-        <div className="flex max-h-72 flex-col gap-2 overflow-y-auto pr-1">
-          {filtered.map((file) => (
-            <div
-              key={file.id}
-              className="flex flex-col gap-1.5 rounded-xl border bg-muted/20 px-3 py-2.5 text-xs"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-medium">{file.fileName}</span>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Badge variant="secondary">{file.peerTitle}</Badge>
-                  <Badge variant="outline">
-                    {file.chunkCount} part{file.chunkCount === 1 ? "" : "s"}
-                  </Badge>
+        <ScrollArea className="max-h-72 pr-1">
+          <div className="flex flex-col gap-2">
+            {filtered.map((file) => (
+              <div
+                key={file.id}
+                className="flex flex-col gap-1.5 rounded-xl border bg-muted/20 px-3 py-2.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium">{file.fileName}</span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Badge variant="secondary">{file.peerTitle}</Badge>
+                    <Badge variant="outline">
+                      {file.chunkCount} part{file.chunkCount === 1 ? "" : "s"}
+                    </Badge>
+                  </div>
                 </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
+                  <span>
+                    {formatBytes(file.originalSize)} &rarr;{" "}
+                    {formatBytes(file.compressedSize)} &bull; Zstd L
+                    {file.compressionLevel}
+                  </span>
+                  <span>{formatDateTime(file.createdAt)}</span>
+                </div>
+                {file.sha256 ? (
+                  <code className="truncate rounded bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                    SHA-256: {file.sha256}
+                  </code>
+                ) : null}
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
-                <span>
-                  {formatBytes(file.originalSize)} &rarr;{" "}
-                  {formatBytes(file.compressedSize)} &bull; Zstd L
-                  {file.compressionLevel}
-                </span>
-                <span>{formatDateTime(file.createdAt)}</span>
-              </div>
-              {file.sha256 ? (
-                <code className="truncate rounded bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                  SHA-256: {file.sha256}
-                </code>
-              ) : null}
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        </ScrollArea>
       )}
 
       <div className="flex items-center justify-between border-t pt-4">

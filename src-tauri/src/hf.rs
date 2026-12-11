@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use serde::Deserialize;
@@ -18,7 +18,7 @@ use crate::models::{
     HfCacheSummary, HfCliStatus, HfJobRecord, HfQueueItemRecord, HfRepoFile, HfRepoScanResult,
     HfStorageEstimate, HfTokenSummary, WsEvent,
 };
-use crate::telegram::TelegramManager;
+use crate::telegram::{TelegramManager, UploadProgressHook};
 use crate::ws::WsHub;
 
 const MAX_HTTP_ATTEMPTS: usize = 3;
@@ -389,7 +389,10 @@ impl HfManager {
             completed_files: 0,
             failed_files: 0,
             total_bytes,
+            downloaded_bytes: 0,
             completed_bytes: 0,
+            progress: 0.0,
+            speed_bps: 0.0,
             current_file: None,
             current_stage: "Queued Hugging Face pipeline...".to_string(),
             retry_count: 0,
@@ -447,6 +450,7 @@ impl HfManager {
         }
         job.status = "queued".to_string();
         job.failed_files = 0;
+        job.speed_bps = 0.0;
         job.error = None;
         job.current_stage = "Resuming Hugging Face queue...".to_string();
         job.updated_at = now;
@@ -603,6 +607,10 @@ impl HfManager {
             match outcome {
                 Ok(()) => {
                     job.status = "completed".to_string();
+                    job.downloaded_bytes = job.total_bytes;
+                    job.completed_bytes = job.total_bytes;
+                    job.progress = 100.0;
+                    job.speed_bps = 0.0;
                     job.current_file = None;
                     job.current_stage = format!(
                         "Uploaded {} file(s) to {} and cleared local downloads & HF caches.",
@@ -629,6 +637,7 @@ impl HfManager {
                     } else {
                         "failed".to_string()
                     };
+                    job.speed_bps = 0.0;
                     job.current_stage = job.status.clone();
                     job.error = Some(err.clone());
                     job.updated_at = Utc::now().to_rfc3339();
@@ -670,6 +679,12 @@ impl HfManager {
 
             let rel_path = job.items[idx].relative_path.clone();
             let file_size = job.items[idx].size_bytes;
+            let base_downloaded_bytes: u64 = job
+                .items
+                .iter()
+                .take(idx)
+                .map(|item| item.size_bytes)
+                .sum();
 
             job.status = "downloading".to_string();
             job.current_file = Some(rel_path.clone());
@@ -691,6 +706,8 @@ impl HfManager {
                     job,
                     idx,
                     std::slice::from_ref(&rel_path),
+                    base_downloaded_bytes,
+                    file_size,
                     &job_dir,
                     &hf_home,
                     Arc::clone(&handle),
@@ -711,6 +728,9 @@ impl HfManager {
             }
 
             let local_file = resolve_downloaded_path(&job_dir, &rel_path)?;
+            job.downloaded_bytes = (base_downloaded_bytes + file_size).min(job.total_bytes);
+            job.progress = compute_percentage(job.downloaded_bytes, job.total_bytes);
+            job.speed_bps = 0.0;
 
             job.status = "uploading".to_string();
             job.current_stage = format!(
@@ -747,6 +767,7 @@ impl HfManager {
                 return Err(err);
             }
 
+            job.speed_bps = 0.0;
             job.items[idx].status = "deleting".to_string();
             job.current_stage = format!(
                 "[{}/{}] Deleting {} from disk to free storage...",
@@ -763,6 +784,8 @@ impl HfManager {
             job.items[idx].updated_at = Utc::now().to_rfc3339();
             job.completed_files = job.items.iter().filter(|i| i.status == "completed").count();
             job.completed_bytes = job.completed_bytes.saturating_add(file_size);
+            job.downloaded_bytes = job.downloaded_bytes.max(job.completed_bytes);
+            job.progress = compute_percentage(job.downloaded_bytes, job.total_bytes);
             self.persist_and_emit(job);
         }
 
@@ -805,31 +828,43 @@ impl HfManager {
                 hf_bin,
                 job,
                 &[],
+                0,
+                job.total_bytes,
                 &job_dir,
                 &hf_home,
                 Arc::clone(&handle),
             )
             .await?;
         } else {
-            let pending_paths: Vec<String> = job
+            let pending_items: Vec<(String, u64)> = job
                 .items
                 .iter()
                 .filter(|item| item.status != "completed")
-                .map(|item| item.relative_path.clone())
+                .map(|item| (item.relative_path.clone(), item.size_bytes))
                 .collect();
-            for chunk in pending_paths.chunks(HF_NORMAL_BATCH_SIZE) {
+            let mut batch_base = job.completed_bytes;
+            for chunk in pending_items.chunks(HF_NORMAL_BATCH_SIZE) {
+                let batch_paths: Vec<String> = chunk.iter().map(|(p, _)| p.clone()).collect();
+                let batch_bytes: u64 = chunk.iter().map(|(_, s)| *s).sum();
                 self.download_repo_with_retry(
                     app,
                     hf_bin,
                     job,
-                    chunk,
+                    &batch_paths,
+                    batch_base,
+                    batch_bytes,
                     &job_dir,
                     &hf_home,
                     Arc::clone(&handle),
                 )
                 .await?;
+                batch_base = batch_base.saturating_add(batch_bytes);
             }
         }
+
+        job.downloaded_bytes = job.total_bytes;
+        job.progress = 100.0;
+        job.speed_bps = 0.0;
 
         let total = job.items.len();
         for idx in 0..total {
@@ -879,6 +914,7 @@ impl HfManager {
                 return Err(err);
             }
 
+            job.speed_bps = 0.0;
             job.items[idx].status = "completed".to_string();
             job.items[idx].updated_at = Utc::now().to_rfc3339();
             job.completed_files = job.items.iter().filter(|i| i.status == "completed").count();
@@ -897,6 +933,8 @@ impl HfManager {
         job: &mut HfJobRecord,
         item_idx: usize,
         filenames: &[String],
+        base_downloaded_bytes: u64,
+        target_bytes: u64,
         job_dir: &Path,
         hf_home: &Path,
         handle: Arc<RunningJobHandle>,
@@ -911,12 +949,23 @@ impl HfManager {
             self.persist_and_emit(job);
 
             match self
-                .run_hf_download_cmd(app, hf_bin, job, filenames, job_dir, hf_home, Arc::clone(&handle))
+                .run_hf_download_cmd(
+                    app,
+                    hf_bin,
+                    job,
+                    filenames,
+                    base_downloaded_bytes,
+                    target_bytes,
+                    job_dir,
+                    hf_home,
+                    Arc::clone(&handle),
+                )
                 .await
             {
                 Ok(()) => return Ok(()),
                 Err(err) => {
                     last_err = err;
+                    job.speed_bps = 0.0;
                     if handle.cancel.load(Ordering::Relaxed) || attempt > MAX_DOWNLOAD_RETRIES {
                         break;
                     }
@@ -948,6 +997,8 @@ impl HfManager {
         hf_bin: &str,
         job: &mut HfJobRecord,
         filenames: &[String],
+        base_downloaded_bytes: u64,
+        target_bytes: u64,
         job_dir: &Path,
         hf_home: &Path,
         handle: Arc<RunningJobHandle>,
@@ -959,12 +1010,23 @@ impl HfManager {
             }
 
             match self
-                .run_hf_download_cmd(app, hf_bin, job, filenames, job_dir, hf_home, Arc::clone(&handle))
+                .run_hf_download_cmd(
+                    app,
+                    hf_bin,
+                    job,
+                    filenames,
+                    base_downloaded_bytes,
+                    target_bytes,
+                    job_dir,
+                    hf_home,
+                    Arc::clone(&handle),
+                )
                 .await
             {
                 Ok(()) => return Ok(()),
                 Err(err) => {
                     last_err = err;
+                    job.speed_bps = 0.0;
                     if handle.cancel.load(Ordering::Relaxed) || attempt > MAX_DOWNLOAD_RETRIES {
                         break;
                     }
@@ -994,6 +1056,8 @@ impl HfManager {
         hf_bin: &str,
         job: &mut HfJobRecord,
         filenames: &[String],
+        base_downloaded_bytes: u64,
+        target_bytes: u64,
         job_dir: &Path,
         hf_home: &Path,
         handle: Arc<RunningJobHandle>,
@@ -1034,38 +1098,129 @@ impl HfManager {
         let mut stderr_tail = String::new();
         let mut exit_code: Option<i32> = None;
 
-        while let Some(event) = rx.recv().await {
-            if handle.cancel.load(Ordering::Relaxed) {
-                if let Some(c) = handle.active_child.lock().await.take() {
-                    let _ = c.kill();
-                }
-                return Err("Job cancelled by user.".to_string());
-            }
+        let (baseline_disk_bytes, _) = dir_size_stats(job_dir).await;
+        let mut prev_in_flight: u64 = 0;
+        let mut prev_tick = Instant::now();
+        let mut smoothed_speed_bps: f64 = 0.0;
+        let mut parsed_tqdm_speed: Option<f64> = None;
+        let mut parsed_tqdm_pct: Option<f64> = None;
+        let mut tick = tokio::time::interval(Duration::from_millis(400));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-            match event {
-                CommandEvent::Stdout(line) => {
-                    let text = String::from_utf8_lossy(&line).trim().to_string();
-                    if !text.is_empty() {
-                        job.current_stage = format!("hf: {}", truncate_stage(&text, 96));
-                        self.persist_and_emit(job);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    if handle.cancel.load(Ordering::Relaxed) {
+                        if let Some(c) = handle.active_child.lock().await.take() {
+                            let _ = c.kill();
+                        }
+                        return Err("Job cancelled by user.".to_string());
+                    }
+
+                    let (job_disk_bytes, _) = dir_size_stats(job_dir).await;
+                    let mut in_flight = job_disk_bytes.saturating_sub(baseline_disk_bytes);
+                    if in_flight == 0 {
+                        let (cache_bytes, _) = dir_size_stats(hf_home).await;
+                        in_flight = cache_bytes;
+                    }
+                    in_flight = in_flight.min(target_bytes);
+
+                    if in_flight == 0
+                        && let Some(pct) = parsed_tqdm_pct
+                    {
+                        in_flight = ((pct / 100.0) * target_bytes as f64) as u64;
+                    }
+
+                    let dt = prev_tick.elapsed().as_secs_f64().max(0.05);
+                    let delta = in_flight.saturating_sub(prev_in_flight);
+                    let instant_speed = if delta > 0 {
+                        delta as f64 / dt
+                    } else if let Some(tqdm_spd) = parsed_tqdm_speed {
+                        tqdm_spd
+                    } else {
+                        0.0
+                    };
+                    smoothed_speed_bps = if smoothed_speed_bps <= 0.0 {
+                        instant_speed
+                    } else if instant_speed > 0.0 {
+                        0.45 * instant_speed + 0.55 * smoothed_speed_bps
+                    } else {
+                        smoothed_speed_bps * 0.6
+                    };
+                    if smoothed_speed_bps < 1.0 {
+                        smoothed_speed_bps = 0.0;
+                    }
+
+                    prev_in_flight = in_flight;
+                    prev_tick = Instant::now();
+
+                    let downloaded = base_downloaded_bytes
+                        .saturating_add(in_flight)
+                        .min(job.total_bytes);
+                    let downloaded = downloaded.max(job.downloaded_bytes);
+                    let progress = if job.total_bytes > 0 {
+                        compute_percentage(downloaded, job.total_bytes)
+                    } else {
+                        parsed_tqdm_pct.unwrap_or(job.progress)
+                    };
+
+                    job.downloaded_bytes = downloaded;
+                    job.progress = progress;
+                    job.speed_bps = smoothed_speed_bps;
+                    self.emit_progress(job);
+                }
+                maybe_event = rx.recv() => {
+                    let Some(event) = maybe_event else {
+                        break;
+                    };
+
+                    if handle.cancel.load(Ordering::Relaxed) {
+                        if let Some(c) = handle.active_child.lock().await.take() {
+                            let _ = c.kill();
+                        }
+                        return Err("Job cancelled by user.".to_string());
+                    }
+
+                    match event {
+                        CommandEvent::Stdout(line) => {
+                            let text = String::from_utf8_lossy(&line).trim().to_string();
+                            if !text.is_empty() {
+                                let (pct, spd) = parse_tqdm_metrics(&text);
+                                if pct.is_some() {
+                                    parsed_tqdm_pct = pct;
+                                }
+                                if spd.is_some() {
+                                    parsed_tqdm_speed = spd;
+                                }
+                                job.current_stage = format!("hf: {}", truncate_stage(&text, 96));
+                                self.emit_progress(job);
+                            }
+                        }
+                        CommandEvent::Stderr(line) => {
+                            let text = String::from_utf8_lossy(&line).trim().to_string();
+                            if !text.is_empty() {
+                                stderr_tail = text.clone();
+                                let (pct, spd) = parse_tqdm_metrics(&text);
+                                if pct.is_some() {
+                                    parsed_tqdm_pct = pct;
+                                }
+                                if spd.is_some() {
+                                    parsed_tqdm_speed = spd;
+                                }
+                                job.current_stage = format!("hf: {}", truncate_stage(&text, 96));
+                                self.emit_progress(job);
+                            }
+                        }
+                        CommandEvent::Error(err) => {
+                            stderr_tail = err;
+                        }
+                        CommandEvent::Terminated(payload) => {
+                            exit_code = payload.code;
+                            break;
+                        }
+                        _ => {}
                     }
                 }
-                CommandEvent::Stderr(line) => {
-                    let text = String::from_utf8_lossy(&line).trim().to_string();
-                    if !text.is_empty() {
-                        stderr_tail = text.clone();
-                        job.current_stage = format!("hf: {}", truncate_stage(&text, 96));
-                        self.persist_and_emit(job);
-                    }
-                }
-                CommandEvent::Error(err) => {
-                    stderr_tail = err;
-                }
-                CommandEvent::Terminated(payload) => {
-                    exit_code = payload.code;
-                    break;
-                }
-                _ => {}
             }
         }
 
@@ -1076,8 +1231,17 @@ impl HfManager {
         }
 
         if exit_code == Some(0) {
+            let downloaded = base_downloaded_bytes
+                .saturating_add(target_bytes)
+                .min(job.total_bytes)
+                .max(job.downloaded_bytes);
+            job.downloaded_bytes = downloaded;
+            job.progress = compute_percentage(downloaded, job.total_bytes);
+            job.speed_bps = 0.0;
+            self.emit_progress(job);
             Ok(())
         } else {
+            job.speed_bps = 0.0;
             let reason = if stderr_tail.is_empty() {
                 format!("hf CLI exited with status {:?}", exit_code)
             } else {
@@ -1103,6 +1267,32 @@ impl HfManager {
                 return Err("Job cancelled by user.".to_string());
             }
 
+            let hook: UploadProgressHook = {
+                let ws = self.ws.clone();
+                let job_id = job.id.clone();
+                let current_file = job.current_file.clone();
+                let downloaded_bytes = job.downloaded_bytes;
+                let completed_bytes = job.completed_bytes;
+                let total_bytes = job.total_bytes;
+                let progress = job.progress;
+                let completed_files = job.completed_files;
+                let rel = rel_path.to_string();
+                Arc::new(move |_upload_pct, speed_bps, stage| {
+                    ws.emit(&WsEvent::HfJobProgress {
+                        job_id: job_id.clone(),
+                        status: "uploading".to_string(),
+                        current_file: current_file.clone(),
+                        current_stage: format!("{rel}: {stage}"),
+                        progress,
+                        downloaded_bytes,
+                        completed_bytes,
+                        total_bytes,
+                        speed_bps,
+                        completed_files,
+                    });
+                })
+            };
+
             match self
                 .telegram
                 .upload_file_and_wait(
@@ -1111,6 +1301,7 @@ impl HfManager {
                     Some(job.peer_title.clone()),
                     Some(display_name.clone()),
                     Arc::clone(&cancel),
+                    Some(hook),
                 )
                 .await
             {
@@ -1120,6 +1311,7 @@ impl HfManager {
                 }
                 Err(err) => {
                     last_err = err;
+                    job.speed_bps = 0.0;
                     if cancel.load(Ordering::Relaxed) || attempt > MAX_UPLOAD_RETRIES {
                         break;
                     }
@@ -1173,6 +1365,21 @@ impl HfManager {
         job.updated_at = Utc::now().to_rfc3339();
         let _ = self.db.upsert_hf_job(job);
         self.ws.emit(&WsEvent::HfJobUpdated { job: job.clone() });
+    }
+
+    fn emit_progress(&self, job: &HfJobRecord) {
+        self.ws.emit(&WsEvent::HfJobProgress {
+            job_id: job.id.clone(),
+            status: job.status.clone(),
+            current_file: job.current_file.clone(),
+            current_stage: job.current_stage.clone(),
+            progress: job.progress,
+            downloaded_bytes: job.downloaded_bytes,
+            completed_bytes: job.completed_bytes,
+            total_bytes: job.total_bytes,
+            speed_bps: job.speed_bps,
+            completed_files: job.completed_files,
+        });
     }
 
     fn active_token(&self) -> Result<Option<String>, String> {
@@ -1524,6 +1731,58 @@ fn query_disk_space(path: &Path) -> Result<(u64, u64), String> {
     Ok((avail_kb.saturating_mul(1024), total_kb.saturating_mul(1024)))
 }
 
+fn compute_percentage(done: u64, total: u64) -> f64 {
+    if total == 0 {
+        return 0.0;
+    }
+    ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+}
+
+fn parse_tqdm_metrics(line: &str) -> (Option<f64>, Option<f64>) {
+    let mut pct: Option<f64> = None;
+    for token in line.split(|c: char| c.is_whitespace() || c == '|') {
+        if let Some(raw_num) = token.strip_suffix('%')
+            && let Ok(val) = raw_num.trim().parse::<f64>()
+            && (0.0..=100.0).contains(&val)
+        {
+            pct = Some(val);
+        }
+    }
+
+    let mut speed_bps: Option<f64> = None;
+    for raw in line.split([',', '[', ']']) {
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if !lower.ends_with("/s") || lower.contains("it/s") {
+            continue;
+        }
+        let body = &trimmed[..trimmed.len() - 2].trim();
+        let split_at = body
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(body.len());
+        if split_at == 0 {
+            continue;
+        }
+        let Ok(num) = body[..split_at].parse::<f64>() else {
+            continue;
+        };
+        let unit = body[split_at..].trim().to_ascii_lowercase();
+        let mult = match unit.as_str() {
+            "b" => 1.0,
+            "k" | "kb" => 1_000.0,
+            "kib" => 1_024.0,
+            "m" | "mb" => 1_000_000.0,
+            "mib" => 1_048_576.0,
+            "g" | "gb" => 1_000_000_000.0,
+            "gib" => 1_073_741_824.0,
+            _ => continue,
+        };
+        speed_bps = Some(num * mult);
+    }
+
+    (pct, speed_bps)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1560,5 +1819,18 @@ mod tests {
         let (free, total) = query_disk_space(&tmp).expect("query disk space");
         assert!(total >= free);
         assert!(total > 0);
+    }
+
+    #[test]
+    fn parses_tqdm_speed_and_percentage() {
+        let (pct, spd) = parse_tqdm_metrics(
+            "model.safetensors:  42%|████▏     | 1.26G/3.00G [00:15<00:21, 82.1MB/s]",
+        );
+        assert_eq!(pct, Some(42.0));
+        assert!((spd.unwrap() - 82_100_000.0).abs() < 1.0);
+
+        let (pct2, spd2) = parse_tqdm_metrics("Fetching 4 files:  50%|█████| 2/4 [00:05<00:05, 1.25it/s]");
+        assert_eq!(pct2, Some(50.0));
+        assert!(spd2.is_none());
     }
 }

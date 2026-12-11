@@ -46,6 +46,8 @@ struct PendingAuth {
     password_token: Option<PasswordToken>,
 }
 
+pub type UploadProgressHook = Arc<dyn Fn(f64, f64, &str) + Send + Sync>;
+
 pub struct TelegramManager {
     db: AppDatabase,
     ws: WsHub,
@@ -522,6 +524,7 @@ impl TelegramManager {
                     staging_dir.clone(),
                     max_chunk_bytes,
                     Arc::clone(&cancel),
+                    None,
                 )
                 .await;
             mgr.finalize_upload(&mut transfer, &staging_dir, &cancel, outcome)
@@ -538,6 +541,7 @@ impl TelegramManager {
         target_peer_title: Option<String>,
         display_name: Option<String>,
         external_cancel: Arc<AtomicBool>,
+        progress_hook: Option<UploadProgressHook>,
     ) -> Result<TransferRecord, String> {
         let (client, peer_ref, source, staging_dir, max_chunk_bytes, mut transfer, cancel) =
             self.prepare_upload(
@@ -574,6 +578,7 @@ impl TelegramManager {
                 staging_dir.clone(),
                 max_chunk_bytes,
                 Arc::clone(&cancel),
+                progress_hook,
             )
             .await;
 
@@ -752,6 +757,7 @@ impl TelegramManager {
         staging_dir: PathBuf,
         max_chunk_bytes: u64,
         cancel: Arc<AtomicBool>,
+        progress_hook: Option<UploadProgressHook>,
     ) -> Result<(), String> {
         let ws = self.ws.clone();
         let transfer_id = transfer.id.clone();
@@ -769,6 +775,7 @@ impl TelegramManager {
                 let ws = ws.clone();
                 let transfer_id = transfer_id.clone();
                 let last_emit = Arc::clone(&last_emit);
+                let progress_hook = progress_hook.clone();
                 move |processed, total, compressed_so_far| {
                     if let Ok(mut guard) = last_emit.try_lock()
                         && guard.elapsed() >= Duration::from_millis(120)
@@ -780,20 +787,24 @@ impl TelegramManager {
                         } else {
                             (processed as f64 / total as f64) * 35.0
                         };
+                        let speed_bps = processed as f64 / elapsed;
+                        let stage = "Compressing & splitting into <=1.9 GB parts...";
                         ws.emit(&WsEvent::TransferProgress {
                             transfer_id: transfer_id.clone(),
                             kind: "upload".to_string(),
                             status: "compressing".to_string(),
-                            stage_label: "Compressing & splitting into <=1.9 GB parts..."
-                                .to_string(),
+                            stage_label: stage.to_string(),
                             progress: pct,
                             bytes_transferred: processed,
                             total_bytes: total,
                             compressed_size: compressed_so_far,
-                            speed_bps: processed as f64 / elapsed,
+                            speed_bps,
                             chunk_index: 0,
                             chunk_count: 1,
                         });
+                        if let Some(hook) = &progress_hook {
+                            hook(pct, speed_bps, stage);
+                        }
                     }
                 }
             },
@@ -859,6 +870,7 @@ impl TelegramManager {
                     let total_compressed = split.total_compressed_size;
                     let chunk_count = split.chunks.len();
                     let last_emit = Arc::clone(&last_emit);
+                    let progress_hook = progress_hook.clone();
                     move |delta_bytes| {
                         let cumulative = uploaded_across_chunks
                             .fetch_add(delta_bytes, Ordering::Relaxed)
@@ -871,23 +883,28 @@ impl TelegramManager {
                             let upload_ratio =
                                 (cumulative as f64 / total_upload_bytes as f64).min(1.0);
                             let overall_pct = 35.0 + upload_ratio * 65.0;
+                            let speed_bps = cumulative as f64 / elapsed;
+                            let stage = format!(
+                                "Uploading part {}/{} via MTProto",
+                                idx + 1,
+                                chunk_count
+                            );
                             ws.emit(&WsEvent::TransferProgress {
                                 transfer_id: transfer_id.clone(),
                                 kind: "upload".to_string(),
                                 status: "uploading".to_string(),
-                                stage_label: format!(
-                                    "Uploading part {}/{} via MTProto",
-                                    idx + 1,
-                                    chunk_count
-                                ),
+                                stage_label: stage.clone(),
                                 progress: overall_pct,
                                 bytes_transferred: cumulative,
                                 total_bytes: total_compressed,
                                 compressed_size: total_compressed,
-                                speed_bps: cumulative as f64 / elapsed,
+                                speed_bps,
                                 chunk_index: idx,
                                 chunk_count,
                             });
+                            if let Some(hook) = &progress_hook {
+                                hook(overall_pct, speed_bps, &stage);
+                            }
                         }
                     }
                 },

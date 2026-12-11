@@ -36,6 +36,7 @@ import {
 } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Switch } from "@/components/ui/switch"
 import { formatBytes } from "@/lib/format"
 import {
@@ -407,9 +408,11 @@ export function HfManagePanel({ onBackToRepo }: HfManagePanelProps) {
               <p className="text-xs font-medium text-muted-foreground">
                 System HF Cache Scan (`hf cache ls/scan`)
               </p>
-              <pre className="max-h-36 overflow-y-auto text-[11px] whitespace-pre-wrap text-muted-foreground">
-                {cacheSummary.systemCacheOutput}
-              </pre>
+              <ScrollArea className="max-h-36">
+                <pre className="text-[11px] whitespace-pre-wrap text-muted-foreground">
+                  {cacheSummary.systemCacheOutput}
+                </pre>
+              </ScrollArea>
             </div>
           ) : null}
 

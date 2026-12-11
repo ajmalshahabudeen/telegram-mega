@@ -106,54 +106,6 @@ impl AppDatabase {
                 status TEXT NOT NULL,
                 FOREIGN KEY (transfer_id) REFERENCES transfers(id) ON DELETE CASCADE
             );
-
-            CREATE TABLE IF NOT EXISTS hf_credentials (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                token TEXT NOT NULL,
-                skipped INTEGER NOT NULL DEFAULT 0,
-                username TEXT,
-                verified INTEGER NOT NULL DEFAULT 0,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS hf_jobs (
-                id TEXT PRIMARY KEY,
-                repo_id TEXT NOT NULL,
-                repo_type TEXT NOT NULL,
-                revision TEXT NOT NULL,
-                download_scope TEXT NOT NULL,
-                storage_mode TEXT NOT NULL,
-                local_dir TEXT NOT NULL,
-                job_dir TEXT NOT NULL,
-                peer_id INTEGER NOT NULL DEFAULT 0,
-                peer_title TEXT NOT NULL DEFAULT 'Saved Messages',
-                total_files INTEGER NOT NULL,
-                completed_files INTEGER NOT NULL DEFAULT 0,
-                failed_files INTEGER NOT NULL DEFAULT 0,
-                total_bytes INTEGER NOT NULL DEFAULT 0,
-                completed_bytes INTEGER NOT NULL DEFAULT 0,
-                current_file TEXT,
-                current_stage TEXT NOT NULL DEFAULT '',
-                retry_count INTEGER NOT NULL DEFAULT 0,
-                status TEXT NOT NULL,
-                error TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS hf_queue_items (
-                id TEXT PRIMARY KEY,
-                job_id TEXT NOT NULL,
-                item_index INTEGER NOT NULL,
-                relative_path TEXT NOT NULL,
-                size_bytes INTEGER NOT NULL DEFAULT 0,
-                status TEXT NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0,
-                transfer_id TEXT,
-                error TEXT,
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY (job_id) REFERENCES hf_jobs(id) ON DELETE CASCADE
-            );
             ",
         )
         .map_err(|e| format!("Failed to initialize SQLite tables: {e}"))?;
@@ -195,7 +147,10 @@ impl AppDatabase {
                 completed_files INTEGER NOT NULL DEFAULT 0,
                 failed_files INTEGER NOT NULL DEFAULT 0,
                 total_bytes INTEGER NOT NULL DEFAULT 0,
+                downloaded_bytes INTEGER NOT NULL DEFAULT 0,
                 completed_bytes INTEGER NOT NULL DEFAULT 0,
+                progress REAL NOT NULL DEFAULT 0,
+                speed_bps REAL NOT NULL DEFAULT 0,
                 current_file TEXT,
                 current_stage TEXT NOT NULL DEFAULT '',
                 retry_count INTEGER NOT NULL DEFAULT 0,
@@ -221,6 +176,28 @@ impl AppDatabase {
             ",
         )
         .map_err(|e| format!("Failed to ensure Hugging Face SQLite tables: {e}"))?;
+
+        let existing_cols: Vec<String> = {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(hf_jobs)")
+                .map_err(|e| format!("Failed inspecting hf_jobs schema: {e}"))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| format!("Failed reading hf_jobs columns: {e}"))?;
+            rows.filter_map(Result::ok).collect()
+        };
+
+        let migrations = [
+            ("downloaded_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ("progress", "REAL NOT NULL DEFAULT 0"),
+            ("speed_bps", "REAL NOT NULL DEFAULT 0"),
+        ];
+        for (col, ddl) in migrations {
+            if !existing_cols.iter().any(|c| c == col) {
+                conn.execute(&format!("ALTER TABLE hf_jobs ADD COLUMN {col} {ddl}"), [])
+                    .map_err(|e| format!("Failed migrating hf_jobs.{col}: {e}"))?;
+            }
+        }
         Ok(())
     }
 
@@ -832,18 +809,23 @@ impl AppDatabase {
             "INSERT INTO hf_jobs (
                 id, repo_id, repo_type, revision, download_scope, storage_mode,
                 local_dir, job_dir, peer_id, peer_title,
-                total_files, completed_files, failed_files, total_bytes, completed_bytes,
+                total_files, completed_files, failed_files, total_bytes, downloaded_bytes,
+                completed_bytes, progress, speed_bps,
                 current_file, current_stage, retry_count, status, error, created_at, updated_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6,
                 ?7, ?8, ?9, ?10,
                 ?11, ?12, ?13, ?14, ?15,
-                ?16, ?17, ?18, ?19, ?20, ?21, ?22
+                ?16, ?17, ?18,
+                ?19, ?20, ?21, ?22, ?23, ?24, ?25
             )
             ON CONFLICT(id) DO UPDATE SET
                 completed_files = excluded.completed_files,
                 failed_files = excluded.failed_files,
+                downloaded_bytes = excluded.downloaded_bytes,
                 completed_bytes = excluded.completed_bytes,
+                progress = excluded.progress,
+                speed_bps = excluded.speed_bps,
                 current_file = excluded.current_file,
                 current_stage = excluded.current_stage,
                 retry_count = excluded.retry_count,
@@ -865,7 +847,10 @@ impl AppDatabase {
                 job.completed_files as i64,
                 job.failed_files as i64,
                 job.total_bytes as i64,
+                job.downloaded_bytes as i64,
                 job.completed_bytes as i64,
+                job.progress,
+                job.speed_bps,
                 job.current_file,
                 job.current_stage,
                 job.retry_count as i64,
@@ -916,7 +901,8 @@ impl AppDatabase {
             .prepare(
                 "SELECT id, repo_id, repo_type, revision, download_scope, storage_mode,
                         local_dir, job_dir, peer_id, peer_title,
-                        total_files, completed_files, failed_files, total_bytes, completed_bytes,
+                        total_files, completed_files, failed_files, total_bytes, downloaded_bytes,
+                        completed_bytes, progress, speed_bps,
                         current_file, current_stage, retry_count, status, error, created_at, updated_at
                  FROM hf_jobs ORDER BY created_at DESC",
             )
@@ -939,14 +925,17 @@ impl AppDatabase {
                     completed_files: row.get::<_, i64>(11)? as usize,
                     failed_files: row.get::<_, i64>(12)? as usize,
                     total_bytes: row.get::<_, i64>(13)? as u64,
-                    completed_bytes: row.get::<_, i64>(14)? as u64,
-                    current_file: row.get(15)?,
-                    current_stage: row.get(16)?,
-                    retry_count: row.get::<_, i64>(17)? as u32,
-                    status: row.get(18)?,
-                    error: row.get(19)?,
-                    created_at: row.get(20)?,
-                    updated_at: row.get(21)?,
+                    downloaded_bytes: row.get::<_, i64>(14)? as u64,
+                    completed_bytes: row.get::<_, i64>(15)? as u64,
+                    progress: row.get(16)?,
+                    speed_bps: row.get(17)?,
+                    current_file: row.get(18)?,
+                    current_stage: row.get(19)?,
+                    retry_count: row.get::<_, i64>(20)? as u32,
+                    status: row.get(21)?,
+                    error: row.get(22)?,
+                    created_at: row.get(23)?,
+                    updated_at: row.get(24)?,
                     items: Vec::new(),
                 })
             })

@@ -33,6 +33,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   Select,
   SelectContent,
@@ -588,32 +589,34 @@ export function HfRepoWizard({
                       </div>
                     ) : null}
 
-                    <div className="flex max-h-60 flex-col gap-1.5 overflow-y-auto pr-1">
-                      {filteredFiles.map((file) => {
-                        const checked = selectedPaths.has(file.path)
-                        return (
-                          <label
-                            key={file.path}
-                            className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border bg-background px-3 py-2 text-xs hover:bg-muted/40"
-                          >
-                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                              <Checkbox
-                                isSelected={checked}
-                                onChange={(isSel) =>
-                                  toggleFileSelection(file.path, isSel)
-                                }
-                              />
-                              <span className="truncate font-medium">
-                                {file.path}
+                    <ScrollArea className="max-h-60 pr-1">
+                      <div className="flex flex-col gap-1.5">
+                        {filteredFiles.map((file) => {
+                          const checked = selectedPaths.has(file.path)
+                          return (
+                            <label
+                              key={file.path}
+                              className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border bg-background px-3 py-2 text-xs hover:bg-muted/40"
+                            >
+                              <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                <Checkbox
+                                  isSelected={checked}
+                                  onChange={(isSel) =>
+                                    toggleFileSelection(file.path, isSel)
+                                  }
+                                />
+                                <span className="truncate font-medium">
+                                  {file.path}
+                                </span>
+                              </div>
+                              <span className="shrink-0 text-muted-foreground">
+                                {formatBytes(file.size)}
                               </span>
-                            </div>
-                            <span className="shrink-0 text-muted-foreground">
-                              {formatBytes(file.size)}
-                            </span>
-                          </label>
-                        )
-                      })}
-                    </div>
+                            </label>
+                          )
+                        })}
+                      </div>
+                    </ScrollArea>
 
                     <p className="text-xs text-muted-foreground">
                       Selected {selectedFiles.length} of {scanResult.totalFiles}{" "}

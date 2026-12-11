@@ -28,7 +28,8 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Progress } from "@/components/ui/progress"
-import { formatBytes, formatDateTime } from "@/lib/format"
+import { ScrollArea } from "@/components/ui/scroll-area"
+import { formatBytes, formatDateTime, formatSpeed } from "@/lib/format"
 import {
   hfCancelJob,
   hfDeleteJob,
@@ -160,153 +161,179 @@ export function HfDownloadingPanel({ onBackToRepo }: HfDownloadingPanelProps) {
           </Button>
         </Empty>
       ) : (
-        <div className="flex flex-col gap-4">
-          {hfJobs.map((job) => {
-            const isActive = ACTIVE_HF_STATUSES.has(job.status)
-            const canRetry =
-              (job.status === "failed" || job.status === "cancelled") &&
-              job.items.length > 0
-            const pct =
-              job.totalBytes > 0
-                ? Math.min(100, (job.completedBytes / job.totalBytes) * 100)
-                : job.totalFiles > 0
-                  ? Math.min(100, (job.completedFiles / job.totalFiles) * 100)
-                  : 0
+        <ScrollArea className="max-h-[calc(100vh-17rem)] pr-2">
+          <div className="flex flex-col gap-4">
+            {hfJobs.map((job) => {
+              const isActive = ACTIVE_HF_STATUSES.has(job.status)
+              const canRetry =
+                (job.status === "failed" || job.status === "cancelled") &&
+                job.items.length > 0
+              const downloadedPct =
+                job.status === "completed"
+                  ? 100
+                  : Math.max(
+                      0,
+                      Math.min(
+                        100,
+                        job.progress > 0
+                          ? job.progress
+                          : job.totalBytes > 0
+                            ? (job.downloadedBytes / job.totalBytes) * 100
+                            : job.totalFiles > 0
+                              ? (job.completedFiles / job.totalFiles) * 100
+                              : 0
+                      )
+                    )
 
-            return (
-              <Card key={job.id}>
-                <CardHeader>
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <CardTitle className="truncate text-base">
-                          {job.repoId}
-                        </CardTitle>
-                        <Badge variant={getJobBadgeVariant(job.status)}>
-                          {job.status}
-                        </Badge>
-                        <Badge variant="outline">
-                          {job.storageMode === "save_storage"
-                            ? "Save Storage Queue"
-                            : "Normal Method"}
-                        </Badge>
-                        <Badge variant="secondary">{job.peerTitle}</Badge>
-                        {job.retryCount > 0 ? (
-                          <Badge variant="outline">
-                            {job.retryCount} auto-retr
-                            {job.retryCount === 1 ? "y" : "ies"}
+              return (
+                <Card key={job.id}>
+                  <CardHeader>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <CardTitle className="truncate text-base">
+                            {job.repoId}
+                          </CardTitle>
+                          <Badge variant={getJobBadgeVariant(job.status)}>
+                            {job.status}
                           </Badge>
+                          <Badge variant="outline">
+                            {downloadedPct.toFixed(1)}% downloaded
+                          </Badge>
+                          {isActive ? (
+                            <Badge variant="secondary">
+                              {formatSpeed(job.speedBps)}
+                            </Badge>
+                          ) : null}
+                          <Badge variant="outline">
+                            {job.storageMode === "save_storage"
+                              ? "Save Storage Queue"
+                              : "Normal Method"}
+                          </Badge>
+                          <Badge variant="secondary">{job.peerTitle}</Badge>
+                          {job.retryCount > 0 ? (
+                            <Badge variant="outline">
+                              {job.retryCount} auto-retr
+                              {job.retryCount === 1 ? "y" : "ies"}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <CardDescription className="mt-1 truncate">
+                          {job.currentStage || job.status} &bull;{" "}
+                          {formatDateTime(job.updatedAt)}
+                        </CardDescription>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {isActive ? (
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            onPress={() => void handleCancel(job)}
+                          >
+                            <StopCircleIcon />
+                            Cancel
+                          </Button>
+                        ) : null}
+                        {canRetry ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onPress={() => void handleRetry(job)}
+                          >
+                            <PlayIcon />
+                            Resume / Retry
+                          </Button>
+                        ) : null}
+                        {!isActive ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Remove ${job.repoId}`}
+                            onPress={() => void handleDelete(job)}
+                          >
+                            <TrashIcon className="text-muted-foreground" />
+                          </Button>
                         ) : null}
                       </div>
-                      <CardDescription className="mt-1 truncate">
-                        {job.currentStage || job.status} &bull;{" "}
-                        {formatDateTime(job.updatedAt)}
-                      </CardDescription>
+                    </div>
+                  </CardHeader>
+
+                  <CardContent className="flex flex-col gap-3">
+                    <div className="flex flex-col gap-1.5">
+                      <Progress
+                        value={downloadedPct}
+                        aria-label={`${job.repoId} pipeline progress`}
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <span>
+                          {formatBytes(job.downloadedBytes)} /{" "}
+                          {formatBytes(job.totalBytes)} downloaded &bull;{" "}
+                          {job.completedFiles} / {job.totalFiles} uploaded
+                        </span>
+                        <span>
+                          {downloadedPct.toFixed(1)}%
+                          {isActive ? ` • ${formatSpeed(job.speedBps)}` : ""}
+                        </span>
+                      </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {isActive ? (
-                        <Button
-                          type="button"
-                          variant="destructive"
-                          size="sm"
-                          onPress={() => void handleCancel(job)}
-                        >
-                          <StopCircleIcon />
-                          Cancel
-                        </Button>
-                      ) : null}
-                      {canRetry ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onPress={() => void handleRetry(job)}
-                        >
-                          <PlayIcon />
-                          Resume / Retry
-                        </Button>
-                      ) : null}
-                      {!isActive ? (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`Remove ${job.repoId}`}
-                          onPress={() => void handleDelete(job)}
-                        >
-                          <TrashIcon className="text-muted-foreground" />
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                </CardHeader>
+                    {job.error ? (
+                      <p className="text-xs text-destructive">{job.error}</p>
+                    ) : null}
 
-                <CardContent className="flex flex-col gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <Progress
-                      value={job.status === "completed" ? 100 : pct}
-                      aria-label={`${job.repoId} pipeline progress`}
-                    />
-                    <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span>
-                        {job.completedFiles} / {job.totalFiles} file(s)
-                      </span>
-                      <span>
-                        {formatBytes(job.completedBytes)} /{" "}
-                        {formatBytes(job.totalBytes)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {job.error ? (
-                    <p className="text-xs text-destructive">{job.error}</p>
-                  ) : null}
-
-                  {job.items.length > 0 ? (
-                    <div className="flex max-h-48 flex-col gap-1.5 overflow-y-auto rounded-2xl border bg-muted/20 p-2.5">
-                      {job.items.map((item) => (
-                        <div
-                          key={item.id}
-                          className="flex items-center justify-between gap-2 rounded-xl border bg-background px-3 py-1.5 text-xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate font-medium">
-                              {item.relativePath}
-                            </p>
-                            {item.error ? (
-                              <p className="truncate text-[11px] text-destructive">
-                                {item.error}
-                              </p>
-                            ) : null}
-                          </div>
-                          <div className="flex shrink-0 items-center gap-2">
-                            <span className="text-muted-foreground">
-                              {formatBytes(item.sizeBytes)}
-                            </span>
-                            {item.attempts > 1 ? (
-                              <Badge variant="outline">
-                                try #{item.attempts}
-                              </Badge>
-                            ) : null}
-                            <Badge variant={getJobBadgeVariant(item.status)}>
-                              {item.status}
-                            </Badge>
-                          </div>
+                    {job.items.length > 0 ? (
+                      <ScrollArea className="max-h-48 rounded-2xl border bg-muted/20 p-2.5">
+                        <div className="flex flex-col gap-1.5">
+                          {job.items.map((item) => (
+                            <div
+                              key={item.id}
+                              className="flex items-center justify-between gap-2 rounded-xl border bg-background px-3 py-1.5 text-xs"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate font-medium">
+                                  {item.relativePath}
+                                </p>
+                                {item.error ? (
+                                  <p className="truncate text-[11px] text-destructive">
+                                    {item.error}
+                                  </p>
+                                ) : null}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <span className="text-muted-foreground">
+                                  {formatBytes(item.sizeBytes)}
+                                </span>
+                                {item.attempts > 1 ? (
+                                  <Badge variant="outline">
+                                    try #{item.attempts}
+                                  </Badge>
+                                ) : null}
+                                <Badge
+                                  variant={getJobBadgeVariant(item.status)}
+                                >
+                                  {item.status}
+                                </Badge>
+                              </div>
+                            </div>
+                          ))}
                         </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">
-                      Temporary queue filenames were cleared from SQLite after
-                      completion.
-                    </p>
-                  )}
-                </CardContent>
-              </Card>
-            )
-          })}
-        </div>
+                      </ScrollArea>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        Temporary queue filenames were cleared from SQLite after
+                        completion.
+                      </p>
+                    )}
+                  </CardContent>
+                </Card>
+              )
+            })}
+          </div>
+        </ScrollArea>
       )}
     </motion.div>
   )

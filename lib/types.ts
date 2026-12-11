@@ -166,7 +166,10 @@ export interface HfJobRecord {
   completedFiles: number
   failedFiles: number
   totalBytes: number
+  downloadedBytes: number
   completedBytes: number
+  progress: number
+  speedBps: number
   currentFile: string | null
   currentStage: string
   retryCount: number
@@ -245,6 +248,19 @@ export type WsEvent =
   | {
       type: "hf_job_updated"
       job: HfJobRecord
+    }
+  | {
+      type: "hf_job_progress"
+      job_id: string
+      status: string
+      current_file: string | null
+      current_stage: string
+      progress: number
+      downloaded_bytes: number
+      completed_bytes: number
+      total_bytes: number
+      speed_bps: number
+      completed_files: number
     }
   | {
       type: "hf_token_updated"

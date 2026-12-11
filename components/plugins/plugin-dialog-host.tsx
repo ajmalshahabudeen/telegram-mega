@@ -7,6 +7,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   getPluginById,
   getPluginCategoryMeta,
@@ -64,12 +65,12 @@ export function PluginDialogHost() {
             <DialogDescription>{dialogPlugin.description}</DialogDescription>
           </DialogHeader>
 
-          <div className="max-h-[65vh] overflow-y-auto pr-1">
+          <ScrollArea className="max-h-[65vh] pr-1">
             <PanelComponent
               onClose={() => setActivePluginId(null)}
               navigateToTab={(tab) => setActiveTab(tab)}
             />
-          </div>
+          </ScrollArea>
         </>
       ) : null}
     </Dialog>

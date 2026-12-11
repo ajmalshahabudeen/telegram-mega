@@ -509,6 +509,29 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return
     }
 
+    if (event.type === "hf_job_progress") {
+      set((state) => ({
+        hfJobs: state.hfJobs.map((job) =>
+          job.id === event.job_id
+            ? {
+                ...job,
+                status: event.status,
+                currentFile: event.current_file,
+                currentStage: event.current_stage,
+                progress: event.progress,
+                downloadedBytes: event.downloaded_bytes,
+                completedBytes: event.completed_bytes,
+                totalBytes:
+                  event.total_bytes > 0 ? event.total_bytes : job.totalBytes,
+                speedBps: event.speed_bps,
+                completedFiles: event.completed_files,
+              }
+            : job
+        ),
+      }))
+      return
+    }
+
     if (event.type === "hf_token_updated") {
       set({ hfToken: event.summary })
     }
