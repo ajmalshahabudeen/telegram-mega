@@ -39,6 +39,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { resolveDialogOptions } from "@/lib/dialogs"
 import { estimateChunkCount, formatBytes, formatSpeed } from "@/lib/format"
 import { pickUploadFile, type PickedFileMeta } from "@/lib/tauri-api"
 import { useAppStore } from "@/stores/app-store"
@@ -51,36 +52,20 @@ export function UploadView() {
   const transfers = useAppStore((s) => s.transfers)
   const mtprotoConnected = useAppStore((s) => s.mtprotoConnected)
   const uploadFile = useAppStore((s) => s.uploadFile)
+  const setDefaultDestination = useAppStore((s) => s.setDefaultDestination)
   const cancelActiveTransfer = useAppStore((s) => s.cancelActiveTransfer)
   const refreshDialogs = useAppStore((s) => s.refreshDialogs)
 
   const [pickedFile, setPickedFile] = useState<PickedFileMeta | null>(null)
-  const [selectedPeerDraft, setSelectedPeerDraft] = useState<string | null>(
-    null
-  )
   const [startingUpload, setStartingUpload] = useState(false)
   const [refreshingChats, setRefreshingChats] = useState(false)
 
-  const dialogOptions =
-    dialogs.length > 0
-      ? dialogs
-      : [
-          {
-            peerId: 0,
-            title: "Saved Messages",
-            kind: "saved",
-            username: null,
-          },
-        ]
+  const dialogOptions = resolveDialogOptions(dialogs, settings)
 
   const defaultPeerId = settings?.targetPeerId ?? 0
-  const selectedPeerKey =
-    selectedPeerDraft ??
-    String(
-      dialogOptions.some((d) => d.peerId === defaultPeerId)
-        ? defaultPeerId
-        : dialogOptions[0].peerId
-    )
+  const selectedDialog =
+    dialogOptions.find((d) => d.peerId === defaultPeerId) ?? dialogOptions[0]
+  const selectedPeerKey = String(selectedDialog.peerId)
 
   const activeUploads = transfers.filter(
     (t) => t.kind === "upload" && ACTIVE_UPLOAD_STATUSES.has(t.status)
@@ -116,6 +101,26 @@ export function UploadView() {
     }
   }
 
+  const handleSelectDestination = async (key: string) => {
+    const peerId = Number.parseInt(key, 10)
+    if (!Number.isFinite(peerId)) {
+      return
+    }
+    const dialog = dialogOptions.find((d) => d.peerId === peerId)
+    const title =
+      dialog?.title ?? (peerId === 0 ? "Saved Messages" : `Chat ${peerId}`)
+    try {
+      await setDefaultDestination(peerId, title)
+      toast.success(`Default destination set to ${title}`)
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Failed to save default destination chat."
+      )
+    }
+  }
+
   const handleStartUpload = async () => {
     if (!pickedFile) {
       toast.error("Choose a file first.")
@@ -123,12 +128,14 @@ export function UploadView() {
     }
     setStartingUpload(true)
     try {
-      const targetPeerId = Number.parseInt(selectedPeerKey, 10)
       await uploadFile(
         pickedFile.path,
-        Number.isFinite(targetPeerId) ? targetPeerId : 0
+        selectedDialog.peerId,
+        selectedDialog.title
       )
-      toast.success(`Started streaming upload for ${pickedFile.name}`)
+      toast.success(
+        `Started streaming upload for ${pickedFile.name} to ${selectedDialog.title}`
+      )
       setPickedFile(null)
     } catch (err) {
       toast.error(
@@ -227,9 +234,10 @@ export function UploadView() {
 
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-medium">
-                  Telegram Destination Chat
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-medium">Destination Chat</span>
+                  <Badge variant="outline">Default</Badge>
+                </div>
                 <Button
                   type="button"
                   variant="ghost"
@@ -249,7 +257,7 @@ export function UploadView() {
                 selectedKey={selectedPeerKey}
                 onSelectionChange={(key) => {
                   if (key !== null) {
-                    setSelectedPeerDraft(String(key))
+                    void handleSelectDestination(String(key))
                   }
                 }}
               >

@@ -90,7 +90,10 @@ export function FloatingDock() {
         )
       })}
 
-      <Separator orientation="vertical" className="mx-0.5 h-6" />
+      <Separator
+        orientation="vertical"
+        className="mx-1 h-5 aria-[orientation=vertical]:!self-center"
+      />
 
       <TooltipTrigger>
         <Button

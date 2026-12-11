@@ -88,6 +88,42 @@ export async function pickSaveDestination(
   })
 }
 
+export async function pickBackupDestination(
+  defaultDir?: string
+): Promise<string | null> {
+  ensureTauri()
+  const { save } = await import("@tauri-apps/plugin-dialog")
+  const dateStamp = new Date().toISOString().slice(0, 10)
+  const fileName = `telegram-mega-backup-${dateStamp}.db`
+  const normalizedBase = defaultDir ? defaultDir.replace(/[\\/]+$/, "") : ""
+  const defaultPath = normalizedBase
+    ? `${normalizedBase}/${fileName}`
+    : fileName
+
+  return save({
+    title: "Save SQLite database backup",
+    defaultPath,
+    filters: [{ name: "SQLite Database", extensions: ["db"] }],
+  })
+}
+
+export async function pickRestoreDatabaseFile(): Promise<string | null> {
+  ensureTauri()
+  const { open } = await import("@tauri-apps/plugin-dialog")
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    title: "Select telegram-mega SQLite backup (.db) to restore",
+    filters: [
+      { name: "SQLite Database", extensions: ["db", "sqlite", "sqlite3"] },
+    ],
+  })
+  if (!selected || Array.isArray(selected)) {
+    return null
+  }
+  return selected
+}
+
 export async function pickDirectory(title: string): Promise<string | null> {
   ensureTauri()
   const { open } = await import("@tauri-apps/plugin-dialog")
@@ -164,10 +200,15 @@ export async function getDialogs(): Promise<DialogSummary[]> {
 
 export async function startUpload(
   sourcePath: string,
-  targetPeerId?: number
+  targetPeerId?: number,
+  targetPeerTitle?: string
 ): Promise<TransferRecord> {
   ensureTauri()
-  return invoke<TransferRecord>("start_upload", { sourcePath, targetPeerId })
+  return invoke<TransferRecord>("start_upload", {
+    sourcePath,
+    targetPeerId,
+    targetPeerTitle,
+  })
 }
 
 export async function startDownload(
@@ -187,10 +228,14 @@ export async function cancelTransfer(transferId: string): Promise<void> {
 }
 
 export async function syncCloudFiles(
-  targetPeerId?: number
+  targetPeerId?: number,
+  targetPeerTitle?: string
 ): Promise<TransferRecord[]> {
   ensureTauri()
-  return invoke<TransferRecord[]>("sync_cloud_files", { targetPeerId })
+  return invoke<TransferRecord[]>("sync_cloud_files", {
+    targetPeerId,
+    targetPeerTitle,
+  })
 }
 
 export async function getHistory(): Promise<TransferRecord[]> {
@@ -208,4 +253,16 @@ export async function updateSettings(
 ): Promise<AppSettings> {
   ensureTauri()
   return invoke<AppSettings>("update_settings", { settings })
+}
+
+export async function backupDatabase(destPath: string): Promise<number> {
+  ensureTauri()
+  return invoke<number>("backup_database", { destPath })
+}
+
+export async function restoreDatabase(
+  sourcePath: string
+): Promise<BootstrapState> {
+  ensureTauri()
+  return invoke<BootstrapState>("restore_database", { sourcePath })
 }

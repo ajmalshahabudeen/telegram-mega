@@ -4,17 +4,31 @@ import { useState } from "react"
 import { motion } from "motion/react"
 import {
   CheckCircleIcon,
+  DatabaseIcon,
+  DownloadSimpleIcon,
   FolderOpenIcon,
   GearSixIcon,
   ShieldCheckIcon,
   SignOutIcon,
   SpinnerIcon,
+  UploadSimpleIcon,
   UserCircleIcon,
   WarningCircleIcon,
   WifiHighIcon,
 } from "@phosphor-icons/react"
 import { toast } from "sonner"
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import {
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -35,8 +49,15 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+import { resolveDialogOptions } from "@/lib/dialogs"
+import { formatBytes } from "@/lib/format"
 import { checkTelegramPortalStatus, type EndpointCheckResult } from "@/lib/http"
-import { ensureDirectoryExists, pickDirectory } from "@/lib/tauri-api"
+import {
+  ensureDirectoryExists,
+  pickBackupDestination,
+  pickDirectory,
+  pickRestoreDatabaseFile,
+} from "@/lib/tauri-api"
 import type { AppSettings } from "@/lib/types"
 import { useAppStore } from "@/stores/app-store"
 
@@ -51,15 +72,20 @@ export function SettingsView() {
   const user = useAppStore((s) => s.user)
   const credentials = useAppStore((s) => s.credentials)
   const settings = useAppStore((s) => s.settings)
+  const dialogs = useAppStore((s) => s.dialogs)
   const wsUrl = useAppStore((s) => s.wsUrl)
   const wsConnected = useAppStore((s) => s.wsConnected)
   const mtprotoConnected = useAppStore((s) => s.mtprotoConnected)
   const logs = useAppStore((s) => s.logs)
   const saveSettings = useAppStore((s) => s.saveSettings)
+  const backupDbToFile = useAppStore((s) => s.backupDbToFile)
+  const restoreDbFromFile = useAppStore((s) => s.restoreDbFromFile)
   const logout = useAppStore((s) => s.logout)
 
   const [draft, setDraft] = useState<AppSettings | null>(null)
   const [saving, setSaving] = useState(false)
+  const [backingUp, setBackingUp] = useState(false)
+  const [restoring, setRestoring] = useState(false)
   const [loggingOut, setLoggingOut] = useState(false)
   const [checkingNet, setCheckingNet] = useState(false)
   const [netResult, setNetResult] = useState<EndpointCheckResult | null>(null)
@@ -74,6 +100,8 @@ export function SettingsView() {
       targetPeerId: 0,
       targetPeerTitle: "Saved Messages",
     }
+
+  const dialogOptions = resolveDialogOptions(dialogs, effectiveSettings)
 
   const updateDraft = (patch: Partial<AppSettings>) => {
     setDraft({
@@ -150,6 +178,51 @@ export function SettingsView() {
       }
     } finally {
       setCheckingNet(false)
+    }
+  }
+
+  const handleBackupDatabase = async () => {
+    setBackingUp(true)
+    try {
+      const destPath = await pickBackupDestination(
+        effectiveSettings.downloadDir
+      )
+      if (!destPath) {
+        return
+      }
+      const bytes = await backupDbToFile(destPath)
+      toast.success(
+        `SQLite backup saved (${formatBytes(bytes)}) to ${destPath}`
+      )
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to back up database."
+      )
+    } finally {
+      setBackingUp(false)
+    }
+  }
+
+  const handleRestoreDatabase = async () => {
+    setRestoring(true)
+    try {
+      const sourcePath = await pickRestoreDatabaseFile()
+      if (!sourcePath) {
+        return
+      }
+      const restored = await restoreDbFromFile(sourcePath)
+      setDraft(null)
+      toast.success(
+        restored.authPhase === "authorized"
+          ? "Database restored and Telegram session reconnected."
+          : "Database restored from backup."
+      )
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to restore database."
+      )
+    } finally {
+      setRestoring(false)
     }
   }
 
@@ -293,6 +366,46 @@ export function SettingsView() {
             </div>
 
             <div className="flex flex-col gap-2">
+              <Label>Default Destination Chat</Label>
+              <Select
+                aria-label="Default destination chat"
+                className="w-full"
+                selectedKey={String(effectiveSettings.targetPeerId)}
+                onSelectionChange={(key) => {
+                  if (key !== null) {
+                    const peerId = Number.parseInt(String(key), 10)
+                    if (Number.isFinite(peerId)) {
+                      const matched = dialogOptions.find(
+                        (d) => d.peerId === peerId
+                      )
+                      updateDraft({
+                        targetPeerId: peerId,
+                        targetPeerTitle:
+                          matched?.title ??
+                          (peerId === 0 ? "Saved Messages" : `Chat ${peerId}`),
+                      })
+                    }
+                  }
+                }}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {dialogOptions.map((dialog) => (
+                    <SelectItem
+                      key={dialog.peerId}
+                      id={String(dialog.peerId)}
+                      textValue={dialog.title}
+                    >
+                      <span className="truncate">{dialog.title}</span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="flex flex-col gap-2">
               <Label htmlFor="settings-download-dir">
                 Default Download Directory
               </Label>
@@ -383,6 +496,103 @@ export function SettingsView() {
             </Button>
           </CardFooter>
         </form>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <DatabaseIcon className="size-4 text-primary" />
+            Database Backup &amp; Restore
+          </CardTitle>
+          <CardDescription>
+            Export or restore a standalone{" "}
+            <code className="rounded bg-muted px-1 py-0.5 text-xs text-foreground">
+              .db
+            </code>{" "}
+            snapshot containing your Telegram API credentials, MTProto session,
+            settings, and transfer history using SQLite&apos;s atomic Online
+            Backup API (safe across WAL mode without torn reads).
+          </CardDescription>
+        </CardHeader>
+
+        <CardContent className="flex flex-col gap-4">
+          <Alert variant="destructive">
+            <WarningCircleIcon />
+            <AlertTitle>Restore replaces current local data</AlertTitle>
+            <AlertDescription>
+              Restoring from a backup file overwrites your active SQLite
+              database directly. Any current credentials, session keys,
+              settings, or transfer records added since that backup was created
+              will be permanently lost. Create a backup first if you want to
+              keep your current state.
+            </AlertDescription>
+          </Alert>
+        </CardContent>
+
+        <CardFooter className="flex-wrap justify-end gap-2 border-t">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            isDisabled={backingUp || restoring}
+            onPress={() => void handleBackupDatabase()}
+          >
+            {backingUp ? (
+              <>
+                <SpinnerIcon className="animate-spin" />
+                Backing up...
+              </>
+            ) : (
+              <>
+                <DownloadSimpleIcon />
+                Backup Database (.db)
+              </>
+            )}
+          </Button>
+
+          <AlertDialogTrigger>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              isDisabled={backingUp || restoring}
+            >
+              {restoring ? (
+                <>
+                  <SpinnerIcon className="animate-spin" />
+                  Restoring...
+                </>
+              ) : (
+                <>
+                  <UploadSimpleIcon />
+                  Restore from Backup (.db)
+                </>
+              )}
+            </Button>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  Overwrite current SQLite database?
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  All current local API credentials, MTProto session data,
+                  settings, and transfer history will be permanently lost and
+                  replaced with the selected backup file. Active transfers must
+                  be stopped first.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  variant="destructive"
+                  onPress={() => void handleRestoreDatabase()}
+                >
+                  Choose Backup &amp; Overwrite
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialogTrigger>
+        </CardFooter>
       </Card>
 
       <Card>

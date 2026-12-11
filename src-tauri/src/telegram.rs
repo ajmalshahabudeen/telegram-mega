@@ -24,8 +24,8 @@ use uuid::Uuid;
 use crate::compression::{compress_and_split_file, decompress_and_join_chunks};
 use crate::db::{AppDatabase, AppSession};
 use crate::models::{
-    AuthPhase, BootstrapState, DialogSummary, MANIFEST_PREFIX, TelegramManifestCaption,
-    TransferChunkRecord, TransferRecord, UserSummary, WsEvent,
+    AppSettings, AuthPhase, BootstrapState, DialogSummary, MANIFEST_PREFIX,
+    TelegramManifestCaption, TransferChunkRecord, TransferRecord, UserSummary, WsEvent,
 };
 use crate::ws::WsHub;
 
@@ -55,10 +55,20 @@ pub struct TelegramManager {
     two_fa_hint: RwLock<Option<String>>,
     pending_auth: Mutex<Option<PendingAuth>>,
     cancel_flags: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    dialog_titles: RwLock<HashMap<i64, String>>,
 }
 
 impl TelegramManager {
     pub fn new(db: AppDatabase, ws: WsHub) -> Arc<Self> {
+        let mut initial_titles = HashMap::new();
+        initial_titles.insert(0, "Saved Messages".to_string());
+        if let Ok(settings) = db.get_settings()
+            && settings.target_peer_id != 0
+            && !settings.target_peer_title.trim().is_empty()
+        {
+            initial_titles.insert(settings.target_peer_id, settings.target_peer_title);
+        }
+
         Arc::new(Self {
             db,
             ws,
@@ -68,6 +78,7 @@ impl TelegramManager {
             two_fa_hint: RwLock::new(None),
             pending_auth: Mutex::new(None),
             cancel_flags: Mutex::new(HashMap::new()),
+            dialog_titles: RwLock::new(initial_titles),
         })
     }
 
@@ -191,7 +202,7 @@ impl TelegramManager {
             .cloned()
             .collect();
 
-        let dialogs = if auth_phase == AuthPhase::Authorized {
+        let mut dialogs = if auth_phase == AuthPhase::Authorized {
             self.list_dialogs().await.unwrap_or_else(|_| {
                 vec![DialogSummary {
                     peer_id: 0,
@@ -203,6 +214,18 @@ impl TelegramManager {
         } else {
             Vec::new()
         };
+
+        if auth_phase == AuthPhase::Authorized
+            && settings.target_peer_id != 0
+            && !dialogs.iter().any(|d| d.peer_id == settings.target_peer_id)
+        {
+            dialogs.push(DialogSummary {
+                peer_id: settings.target_peer_id,
+                title: settings.target_peer_title.clone(),
+                kind: "saved_default".to_string(),
+                username: None,
+            });
+        }
 
         Ok(BootstrapState {
             auth_phase,
@@ -418,7 +441,48 @@ impl TelegramManager {
                 break;
             }
         }
+
+        {
+            let mut cache = self.dialog_titles.write().await;
+            for dialog in &results {
+                cache.insert(dialog.peer_id, dialog.title.clone());
+            }
+        }
+
         Ok(results)
+    }
+
+    async fn resolve_peer_title(
+        &self,
+        peer_id: i64,
+        passed_title: Option<&str>,
+        settings: &AppSettings,
+    ) -> String {
+        if peer_id == 0 {
+            return "Saved Messages".to_string();
+        }
+        if let Some(title) = passed_title.map(str::trim).filter(|s| !s.is_empty()) {
+            self.dialog_titles
+                .write()
+                .await
+                .insert(peer_id, title.to_string());
+            return title.to_string();
+        }
+        if let Some(cached) = self.dialog_titles.read().await.get(&peer_id).cloned()
+            && !cached.trim().is_empty()
+        {
+            return cached;
+        }
+        if self.list_dialogs().await.is_ok()
+            && let Some(cached) = self.dialog_titles.read().await.get(&peer_id).cloned()
+            && !cached.trim().is_empty()
+        {
+            return cached;
+        }
+        if peer_id == settings.target_peer_id && !settings.target_peer_title.trim().is_empty() {
+            return settings.target_peer_title.clone();
+        }
+        format!("Chat {peer_id}")
     }
 
     async fn resolve_peer_ref(&self, target_peer_id: i64) -> Result<PeerRef, String> {
@@ -440,15 +504,14 @@ impl TelegramManager {
         self: &Arc<Self>,
         source_path: String,
         target_peer_id: Option<i64>,
+        target_peer_title: Option<String>,
     ) -> Result<TransferRecord, String> {
         let (client, _) = self.active_client().await?;
         let settings = self.db.get_settings()?;
         let peer_id = target_peer_id.unwrap_or(settings.target_peer_id);
-        let peer_title = if peer_id == 0 {
-            "Saved Messages".to_string()
-        } else {
-            settings.target_peer_title.clone()
-        };
+        let peer_title = self
+            .resolve_peer_title(peer_id, target_peer_title.as_deref(), &settings)
+            .await;
         let peer_ref = self.resolve_peer_ref(peer_id).await?;
 
         let source = PathBuf::from(&source_path);
@@ -1069,15 +1132,17 @@ impl TelegramManager {
         Ok(())
     }
 
-    pub async fn sync_cloud_files(&self, target_peer_id: Option<i64>) -> Result<Vec<TransferRecord>, String> {
+    pub async fn sync_cloud_files(
+        &self,
+        target_peer_id: Option<i64>,
+        target_peer_title: Option<String>,
+    ) -> Result<Vec<TransferRecord>, String> {
         let (client, _) = self.active_client().await?;
         let settings = self.db.get_settings()?;
         let peer_id = target_peer_id.unwrap_or(settings.target_peer_id);
-        let peer_title = if peer_id == 0 {
-            "Saved Messages".to_string()
-        } else {
-            settings.target_peer_title.clone()
-        };
+        let peer_title = self
+            .resolve_peer_title(peer_id, target_peer_title.as_deref(), &settings)
+            .await;
         let peer_ref = self.resolve_peer_ref(peer_id).await?;
 
         let mut grouped: HashMap<String, (Vec<(TelegramManifestCaption, i32, String)>, String)> =
@@ -1169,6 +1234,51 @@ impl TelegramManager {
                 .emit_log("info", format!("Cancellation requested for transfer {transfer_id}"));
         }
         Ok(())
+    }
+
+    pub fn backup_database(&self, dest_path: String) -> Result<u64, String> {
+        let bytes = self.db.backup_to_path(Path::new(&dest_path))?;
+        self.ws.emit_log(
+            "info",
+            format!("Created SQLite backup ({bytes} bytes) at {dest_path}."),
+        );
+        Ok(bytes)
+    }
+
+    pub async fn restore_database(&self, source_path: String) -> Result<BootstrapState, String> {
+        if !self.cancel_flags.lock().await.is_empty() {
+            return Err(
+                "Active uploads or downloads are running. Cancel or wait for them before restoring the database."
+                    .to_string(),
+            );
+        }
+
+        self.disconnect_existing().await;
+        self.db.restore_from_path(Path::new(&source_path))?;
+
+        *self.pending_auth.lock().await = None;
+        *self.current_user.write().await = None;
+        *self.two_fa_hint.write().await = None;
+
+        {
+            let mut titles = self.dialog_titles.write().await;
+            titles.clear();
+            titles.insert(0, "Saved Messages".to_string());
+            if let Ok(settings) = self.db.get_settings()
+                && settings.target_peer_id != 0
+                && !settings.target_peer_title.trim().is_empty()
+            {
+                titles.insert(settings.target_peer_id, settings.target_peer_title);
+            }
+        }
+
+        self.ws.emit_log(
+            "info",
+            format!("Restored SQLite database from {source_path}. Reconnecting session..."),
+        );
+
+        self.try_restore_session().await;
+        self.get_bootstrap_state().await
     }
 
     async fn emit_auth_update(&self, message: Option<String>) {

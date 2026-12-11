@@ -35,6 +35,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { resolveDialogOptions } from "@/lib/dialogs"
 import { formatBytes, formatDateTime, formatSpeed } from "@/lib/format"
 import { ensureDirectoryExists, pickSaveDestination } from "@/lib/tauri-api"
 import { useAppStore } from "@/stores/app-store"
@@ -60,17 +61,7 @@ export function DownloadView() {
   )
   const [startingId, setStartingId] = useState<string | null>(null)
 
-  const dialogOptions =
-    dialogs.length > 0
-      ? dialogs
-      : [
-          {
-            peerId: 0,
-            title: "Saved Messages",
-            kind: "saved",
-            username: null,
-          },
-        ]
+  const dialogOptions = resolveDialogOptions(dialogs, settings)
 
   const defaultPeerId = settings?.targetPeerId ?? 0
   const selectedPeerKey =
@@ -80,6 +71,9 @@ export function DownloadView() {
         ? defaultPeerId
         : dialogOptions[0].peerId
     )
+  const selectedDialog =
+    dialogOptions.find((d) => String(d.peerId) === selectedPeerKey) ??
+    dialogOptions[0]
 
   const activeDownloads = transfers.filter(
     (t) => t.kind === "download" && ACTIVE_DOWNLOAD_STATUSES.has(t.status)
@@ -87,9 +81,8 @@ export function DownloadView() {
 
   const handleSync = async () => {
     try {
-      const peerId = Number.parseInt(selectedPeerKey, 10)
-      await syncFromTelegram(Number.isFinite(peerId) ? peerId : 0)
-      toast.success("Synced uploaded archives from Telegram.")
+      await syncFromTelegram(selectedDialog.peerId, selectedDialog.title)
+      toast.success(`Synced uploaded archives from ${selectedDialog.title}.`)
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Failed to sync from Telegram."

@@ -101,6 +101,8 @@ pub fn run() {
             commands::delete_transfer_record,
             commands::get_settings,
             commands::update_settings,
+            commands::backup_database,
+            commands::restore_database,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

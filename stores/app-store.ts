@@ -1,12 +1,14 @@
 import { create } from "zustand"
 
 import {
+  backupDatabase,
   cancelTransfer,
   deleteTransferRecord,
   fetchBootstrapState,
   getDialogs,
   getHistory,
   logoutTelegram,
+  restoreDatabase,
   saveApiAndRequestCode,
   startDownload,
   startUpload,
@@ -19,6 +21,7 @@ import type {
   AppSettings,
   AppTab,
   AuthPhase,
+  BootstrapState,
   CredentialsSummary,
   DialogSummary,
   TransferRecord,
@@ -64,17 +67,24 @@ interface AppStoreState {
   refreshDialogs: () => Promise<void>
   uploadFile: (
     sourcePath: string,
-    targetPeerId?: number
+    targetPeerId?: number,
+    targetPeerTitle?: string
   ) => Promise<TransferRecord>
   downloadCloudFile: (
     sourceTransferId: string,
     destPath: string
   ) => Promise<TransferRecord>
   cancelActiveTransfer: (transferId: string) => Promise<void>
-  syncFromTelegram: (targetPeerId?: number) => Promise<void>
+  syncFromTelegram: (
+    targetPeerId?: number,
+    targetPeerTitle?: string
+  ) => Promise<void>
   refreshHistory: () => Promise<void>
   removeTransfer: (transferId: string) => Promise<void>
   saveSettings: (next: AppSettings) => Promise<void>
+  setDefaultDestination: (peerId: number, title: string) => Promise<void>
+  backupDbToFile: (destPath: string) => Promise<number>
+  restoreDbFromFile: (sourcePath: string) => Promise<BootstrapState>
   handleWsEvent: (event: WsEvent) => void
 }
 
@@ -211,8 +221,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ dialogs })
   },
 
-  uploadFile: async (sourcePath, targetPeerId) => {
-    const record = await startUpload(sourcePath, targetPeerId)
+  uploadFile: async (sourcePath, targetPeerId, targetPeerTitle) => {
+    const record = await startUpload(sourcePath, targetPeerId, targetPeerTitle)
     set((state) => ({
       transfers: upsertTransferInList(state.transfers, record),
     }))
@@ -231,10 +241,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     await cancelTransfer(transferId)
   },
 
-  syncFromTelegram: async (targetPeerId) => {
+  syncFromTelegram: async (targetPeerId, targetPeerTitle) => {
     set({ syncingCloud: true })
     try {
-      const synced = await syncCloudFiles(targetPeerId)
+      const synced = await syncCloudFiles(targetPeerId, targetPeerTitle)
       const history = await getHistory()
       set({
         cloudFiles: synced,
@@ -266,6 +276,55 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   saveSettings: async (next) => {
     const saved = await updateSettings(next)
     set({ settings: saved })
+  },
+
+  setDefaultDestination: async (peerId, title) => {
+    const current = get().settings ?? {
+      chunkSizeMib: 1900,
+      compressionLevel: 3,
+      downloadDir: "",
+      stagingDir: "",
+      minimizeToTray: true,
+      targetPeerId: 0,
+      targetPeerTitle: "Saved Messages",
+    }
+    const nextSettings: AppSettings = {
+      ...current,
+      targetPeerId: peerId,
+      targetPeerTitle: title,
+    }
+    set({ settings: nextSettings })
+    try {
+      const saved = await updateSettings(nextSettings)
+      set({ settings: saved })
+    } catch (err) {
+      set({ settings: current })
+      throw err
+    }
+  },
+
+  backupDbToFile: async (destPath) => {
+    return backupDatabase(destPath)
+  },
+
+  restoreDbFromFile: async (sourcePath) => {
+    const data = await restoreDatabase(sourcePath)
+    set({
+      initialized: true,
+      loading: false,
+      authError: null,
+      authPhase: data.authPhase,
+      credentials: data.credentials,
+      user: data.user,
+      twoFaHint: data.twoFaHint,
+      mtprotoConnected: data.mtprotoConnected,
+      wsUrl: data.wsUrl,
+      settings: data.settings,
+      transfers: data.transfers,
+      cloudFiles: data.cloudFiles,
+      dialogs: data.dialogs,
+    })
+    return data
   },
 
   handleWsEvent: (event) => {

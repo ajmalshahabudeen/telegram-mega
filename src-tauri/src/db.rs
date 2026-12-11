@@ -2,13 +2,15 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::Utc;
 use grammers_session::types::{
     ChannelState, DcOption, PeerId, PeerInfo, UpdateState, UpdatesState,
 };
 use grammers_session::{BoxFuture, Session, SessionData};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::backup::Backup;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::models::{
     AppSettings, CredentialsSummary, DEFAULT_CHUNK_SIZE_MIB, StoredCredentials,
@@ -507,6 +509,101 @@ impl AppDatabase {
         let conn = self.lock()?;
         conn.execute("DELETE FROM transfers WHERE id = ?1", params![transfer_id])
             .map_err(|e| format!("Failed to delete transfer: {e}"))?;
+        Ok(())
+    }
+
+    pub fn backup_to_path(&self, dest_path: &Path) -> Result<u64, String> {
+        if let Some(parent) = dest_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create backup directory: {e}"))?;
+        }
+
+        let temp_path = dest_path.with_extension("db.tmp");
+        let _ = std::fs::remove_file(&temp_path);
+
+        let backup_result = (|| -> Result<(), String> {
+            let src_conn = self.lock()?;
+            let mut dst_conn = Connection::open(&temp_path)
+                .map_err(|e| format!("Failed to create backup database file: {e}"))?;
+            dst_conn
+                .execute_batch("PRAGMA journal_mode = DELETE;")
+                .map_err(|e| format!("Failed to configure backup journal mode: {e}"))?;
+            let backup = Backup::new(&src_conn, &mut dst_conn)
+                .map_err(|e| format!("Failed to initialize SQLite backup: {e}"))?;
+            backup
+                .run_to_completion(256, Duration::from_millis(5), None)
+                .map_err(|e| format!("SQLite backup failed: {e}"))?;
+            Ok(())
+        })();
+
+        if let Err(err) = backup_result {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(err);
+        }
+
+        if dest_path.exists() {
+            std::fs::remove_file(dest_path)
+                .map_err(|e| format!("Failed to replace existing backup file: {e}"))?;
+        }
+        std::fs::rename(&temp_path, dest_path)
+            .map_err(|e| format!("Failed to finalize backup file: {e}"))?;
+
+        let meta = std::fs::metadata(dest_path)
+            .map_err(|e| format!("Backup created, but failed reading file size: {e}"))?;
+        Ok(meta.len())
+    }
+
+    pub fn restore_from_path(&self, backup_path: &Path) -> Result<(), String> {
+        if !backup_path.is_file() {
+            return Err("Selected backup path does not exist or is not a file.".to_string());
+        }
+
+        let src_conn = Connection::open_with_flags(backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("Unable to open selected SQLite backup: {e}"))?;
+
+        let integrity: String = src_conn
+            .query_row("PRAGMA integrity_check(1);", [], |row| row.get(0))
+            .map_err(|e| format!("Failed verifying SQLite integrity: {e}"))?;
+        if integrity != "ok" {
+            return Err(format!("Backup database failed integrity check: {integrity}"));
+        }
+
+        let required_tables = [
+            "credentials",
+            "settings",
+            "transfers",
+            "transfer_chunks",
+            "mtproto_kv",
+            "mtproto_dc_options",
+            "mtproto_peers",
+        ];
+        for table in required_tables {
+            let exists: Option<String> = src_conn
+                .query_row(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    params![table],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("Failed inspecting backup schema: {e}"))?;
+            if exists.is_none() {
+                return Err(format!(
+                    "Selected file is not a valid telegram-mega database (missing table '{table}')."
+                ));
+            }
+        }
+
+        let mut live_conn = self.lock()?;
+        {
+            let backup = Backup::new(&src_conn, &mut live_conn)
+                .map_err(|e| format!("Failed to initialize database restore: {e}"))?;
+            backup
+                .run_to_completion(256, Duration::from_millis(5), None)
+                .map_err(|e| format!("Failed restoring SQLite database: {e}"))?;
+        }
+        live_conn
+            .execute_batch("PRAGMA foreign_keys = ON; PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| format!("Failed flushing restored WAL state: {e}"))?;
         Ok(())
     }
 

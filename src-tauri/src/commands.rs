@@ -72,10 +72,11 @@ pub async fn start_upload(
     state: State<'_, AppState>,
     source_path: String,
     target_peer_id: Option<i64>,
+    target_peer_title: Option<String>,
 ) -> Result<TransferRecord, String> {
     state
         .telegram
-        .start_upload(source_path, target_peer_id)
+        .start_upload(source_path, target_peer_id, target_peer_title)
         .await
 }
 
@@ -103,8 +104,12 @@ pub async fn cancel_transfer(
 pub async fn sync_cloud_files(
     state: State<'_, AppState>,
     target_peer_id: Option<i64>,
+    target_peer_title: Option<String>,
 ) -> Result<Vec<TransferRecord>, String> {
-    state.telegram.sync_cloud_files(target_peer_id).await
+    state
+        .telegram
+        .sync_cloud_files(target_peer_id, target_peer_title)
+        .await
 }
 
 #[tauri::command]
@@ -131,4 +136,20 @@ pub async fn update_settings(
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
     state.db.save_settings(&settings)
+}
+
+#[tauri::command]
+pub async fn backup_database(
+    state: State<'_, AppState>,
+    dest_path: String,
+) -> Result<u64, String> {
+    state.telegram.backup_database(dest_path)
+}
+
+#[tauri::command]
+pub async fn restore_database(
+    state: State<'_, AppState>,
+    source_path: String,
+) -> Result<BootstrapState, String> {
+    state.telegram.restore_database(source_path).await
 }
