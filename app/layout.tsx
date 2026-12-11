@@ -2,6 +2,7 @@ import { Geist, Geist_Mono, Manrope } from "next/font/google"
 
 import "./globals.css"
 import { ThemeProvider } from "@/components/theme-provider"
+import { Titlebar } from "@/components/titlebar"
 import { cn } from "@/lib/utils";
 
 const manrope = Manrope({subsets:['latin'],variable:'--font-sans'})
@@ -23,7 +24,12 @@ export default function RootLayout({
       className={cn("antialiased", fontMono.variable, "font-sans", manrope.variable)}
     >
       <body>
-        <ThemeProvider>{children}</ThemeProvider>
+        <ThemeProvider>
+          <div className="flex h-svh flex-col overflow-hidden">
+            <Titlebar />
+            <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+          </div>
+        </ThemeProvider>
       </body>
     </html>
   )

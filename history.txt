@@ -1,0 +1,8 @@
+[2026-12-11] Custom Tauri v2 Titlebar Setup
+- Installed `@tauri-apps/api` (`2.13.0`) via `bun add @tauri-apps/api`.
+- Implemented custom borderless Tauri v2 titlebar in `components/titlebar.tsx` using `data-tauri-drag-region`, `getCurrentWindow()` / `isTauri()`, `/app-icon.png` as the app logo, Phosphor icons (`MinusIcon`, `SquareIcon`, `CopyIcon`, `XIcon`) for minimize/maximize-restore/close controls, and `bg-background` matching the body background with no borders.
+- Disabled native window decorations (`"decorations": false`) in `src-tauri/tauri.conf.json`.
+- Granted window permissions (`core:window:allow-close`, `core:window:allow-minimize`, `core:window:allow-toggle-maximize`, `core:window:allow-start-dragging`) in `src-tauri/capabilities/default.json`.
+- Mounted `<Titlebar />` in `app/layout.tsx` without modifying `app/page.tsx`.
+- Added `docs.md` in `app/`, `components/`, and `src-tauri/`, and created `history.txt`.
+- Verification: `bunx eslint components/titlebar.tsx app/layout.tsx` passed (0 errors; 1 pre-existing unused `Geist` warning in `app/layout.tsx`), `bun run typecheck` passed, `cargo check --manifest-path src-tauri/Cargo.toml` passed. `bun run lint` failed only on pre-existing `react-hooks/set-state-in-effect` errors in `components/ui/carousel.tsx` and `hooks/use-mobile.ts`, and `bun run build` failed in the sandbox because `next/font/google` could not reach `fonts.googleapis.com` (`Geist_Mono`, `Manrope`).
