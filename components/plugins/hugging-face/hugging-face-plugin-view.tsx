@@ -96,7 +96,7 @@ export function HuggingFacePluginView({ onClose }: PluginPanelProps) {
   }
 
   return (
-    <div className="relative">
+    <div className="relative w-full min-w-0">
       <motion.div
         aria-label="Hugging Face side controls"
         initial={{ opacity: 0, y: -8 }}
@@ -174,6 +174,7 @@ export function HuggingFacePluginView({ onClose }: PluginPanelProps) {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -8 }}
             transition={{ duration: 0.16 }}
+            className="w-full min-w-0"
           >
             <HfRepoWizard
               onJobStarted={() => setSection("downloading")}
@@ -189,6 +190,7 @@ export function HuggingFacePluginView({ onClose }: PluginPanelProps) {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -8 }}
             transition={{ duration: 0.16 }}
+            className="w-full min-w-0"
           >
             <HfDownloadingPanel onBackToRepo={() => setSection("scanner")} />
           </motion.div>
@@ -201,6 +203,7 @@ export function HuggingFacePluginView({ onClose }: PluginPanelProps) {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -8 }}
             transition={{ duration: 0.16 }}
+            className="w-full min-w-0"
           >
             <HfManagePanel onBackToRepo={() => setSection("scanner")} />
           </motion.div>

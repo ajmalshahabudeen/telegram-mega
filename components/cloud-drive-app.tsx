@@ -113,6 +113,7 @@ export function CloudDriveApp() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.16 }}
+              className="w-full min-w-0"
             >
               {activeViewPluginId ? (
                 <PluginViewHost />

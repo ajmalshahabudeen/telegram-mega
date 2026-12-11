@@ -469,19 +469,66 @@ impl HfManager {
                 let _ = child.kill();
             }
             if let Ok(Some(job)) = self.db.get_hf_job(job_id) {
-                for item in job.items {
+                for item in &job.items {
                     if item.status == "uploading"
-                        && let Some(tid) = item.transfer_id
+                        && let Some(tid) = &item.transfer_id
                     {
-                        let _ = self.telegram.cancel_transfer(&tid).await;
+                        let _ = self.telegram.cancel_transfer(tid).await;
                     }
                 }
+                self.ws.emit(&WsEvent::HfJobProgress {
+                    job_id: job.id.clone(),
+                    status: job.status.clone(),
+                    current_file: job.current_file.clone(),
+                    current_stage: "Cancelling job and stopping active transfers...".to_string(),
+                    progress: job.progress,
+                    downloaded_bytes: job.downloaded_bytes,
+                    completed_bytes: job.completed_bytes,
+                    total_bytes: job.total_bytes,
+                    speed_bps: 0.0,
+                    completed_files: job.completed_files,
+                });
             }
             self.ws
                 .emit_log("warn", format!("Cancelling Hugging Face job {job_id}..."));
             return Ok(());
         }
-        Err("Hugging Face job is not currently running.".to_string())
+
+        if let Some(mut job) = self.db.get_hf_job(job_id)? {
+            let is_active = matches!(
+                job.status.as_str(),
+                "queued" | "downloading" | "uploading" | "cleaning"
+            );
+            if !is_active {
+                return Ok(());
+            }
+
+            let now = Utc::now().to_rfc3339();
+            job.status = "cancelled".to_string();
+            job.speed_bps = 0.0;
+            job.current_stage = "cancelled".to_string();
+            job.error = Some("Job cancelled by user.".to_string());
+            job.updated_at = now.clone();
+            for item in &mut job.items {
+                if item.status != "completed" {
+                    item.status = "cancelled".to_string();
+                    item.error = Some("Job cancelled by user.".to_string());
+                    item.updated_at = now.clone();
+                }
+            }
+
+            let _ = tokio::fs::remove_dir_all(&job.job_dir).await;
+            if let Ok(hf_home) = self.job_hf_home_dir(job_id) {
+                let _ = tokio::fs::remove_dir_all(hf_home).await;
+            }
+            self.db.upsert_hf_job(&job)?;
+            self.ws.emit(&WsEvent::HfJobUpdated { job });
+            self.ws
+                .emit_log("warn", format!("Cancelled inactive Hugging Face job {job_id}."));
+            return Ok(());
+        }
+
+        Err("Hugging Face job not found.".to_string())
     }
 
     pub async fn delete_job(&self, job_id: &str) -> Result<(), String> {
@@ -601,7 +648,6 @@ impl HfManager {
                     .await
             };
 
-            let _ = mgr.cleanup_job_artifacts(&app, &job, cli.supports_modern_cache).await;
             mgr.running_jobs.lock().await.remove(&job.id);
 
             match outcome {
@@ -617,6 +663,7 @@ impl HfManager {
                         job.completed_files, job.peer_title
                     );
                     job.updated_at = Utc::now().to_rfc3339();
+                    let _ = mgr.cleanup_job_artifacts(&app, &job, cli.supports_modern_cache).await;
                     let _ = mgr.db.upsert_hf_job(&job);
                     // Purge temporary DB queue rows once the entire job completes cleanly.
                     let _ = mgr.db.purge_hf_queue_items(&job.id);
@@ -641,6 +688,7 @@ impl HfManager {
                     job.current_stage = job.status.clone();
                     job.error = Some(err.clone());
                     job.updated_at = Utc::now().to_rfc3339();
+                    let _ = mgr.cleanup_job_artifacts(&app, &job, cli.supports_modern_cache).await;
                     let _ = mgr.db.upsert_hf_job(&job);
                     mgr.ws.emit(&WsEvent::HfJobUpdated { job: job.clone() });
                     mgr.ws.emit_log(
