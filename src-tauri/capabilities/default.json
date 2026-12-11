@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "enables the default permissions",
+  "description": "enables core window controls and cloud drive plugin permissions",
   "windows": [
     "main"
   ],
@@ -10,6 +10,32 @@
     "core:window:allow-close",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
-    "core:window:allow-start-dragging"
+    "core:window:allow-start-dragging",
+    "opener:default",
+    "opener:allow-open-path",
+    "dialog:default",
+    "fs:default",
+    "fs:allow-stat",
+    "fs:allow-lstat",
+    "fs:allow-exists",
+    "fs:allow-size",
+    "fs:allow-mkdir",
+    "fs:allow-read-dir",
+    "fs:scope-appdata-recursive",
+    "fs:scope-appcache-recursive",
+    "fs:scope-download-recursive",
+    "fs:scope-home-recursive",
+    "websocket:default",
+    "shell:default",
+    "upload:default",
+    {
+      "identifier": "http:default",
+      "allow": [
+        { "url": "https://my.telegram.org/*" },
+        { "url": "https://core.telegram.org/*" },
+        { "url": "https://api.telegram.org/*" },
+        { "url": "https://telegram.org/*" }
+      ]
+    }
   ]
 }

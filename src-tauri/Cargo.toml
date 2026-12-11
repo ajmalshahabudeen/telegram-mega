@@ -21,5 +21,30 @@ tauri-build = { version = "2.8.0", features = [] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
-tauri = { version = "2.13.0", features = [] }
+tauri = { version = "2.13.0", features = ["tray-icon"] }
 tauri-plugin-log = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-websocket = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-shell = "2"
+tauri-plugin-upload = "2"
+tauri-plugin-http = "2"
+tauri-plugin-dialog = "2"
+
+grammers-client = "0.12.0"
+grammers-mtsender = "0.12.0"
+grammers-session = { version = "0.12.0", default-features = false, features = ["serde"] }
+grammers-tl-types = "0.12.0"
+
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.30.0"
+futures-util = "0.3"
+zstd = "0.14.5"
+sha2 = "0.11"
+hex = "0.4"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+md5 = "0.8"
+getrandom = "0.4"
